@@ -92,14 +92,15 @@ OTA slot. Check the list at the end before ordering parts.
    minus, right plus, top mode), fold each tail through its slot and solder a wire to it.
    Put the SHT31 into its pocket, the display into the frame with foam behind it, wire
    everything to the PCB, then screw bezel and PCB to the chassis with the two M3 x 25.
-8. **Shell:** align the wider lug and slot at the top (+Y), push the shell on, and
-   twist 25 degrees counter-clockwise (seen from the front) past the detent. The
-   wider lug keys the shell to one orientation. In the locked position, the USB-C
-   service opening faces +X (the right side when looking at the front), aligned with
-   the PCB connector. The chassis has a relief pocket under the connector. Leave
-   about 20 mm of straight clearance outside the shell for the plug and cable
-   strain relief. The plug is for data/firmware service; keep the batteries installed
-   or otherwise power the board while flashing.
+8. **Shell:** align the three slots with the chassis lugs and choose the entry
+   position that places the USB-C opening over the PCB connector after locking.
+   Push the shell on, then turn it 25 degrees counter-clockwise (seen from the
+   front) past the detent. The lugs are symmetric, so only one of the three entry
+   positions aligns the opening with the connector. Leave about 20 mm of straight
+   clearance outside the shell for the plug and cable strain relief. The connector
+   clears the original chassis, so no chassis pocket is needed. Use the connector
+   for data and firmware service. Keep the batteries installed or otherwise power
+   the board while flashing.
 
 ## Firmware
 
