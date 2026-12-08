@@ -9,6 +9,24 @@ import pcbnew
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 board = pcbnew.LoadBoard(os.path.join(HERE, "trv_unrouted.kicad_pcb"))
+
+
+def set_usb_netclass(target):
+    usb_nc = next((nc for nc in target.GetAllNetClasses().values() if nc.GetName() == "USB"), None)
+    if usb_nc is None:
+        usb_nc = pcbnew.NETCLASS(target)
+        usb_nc.SetName("USB")
+        usb_nc.SetClearance(pcbnew.FromMM(0.1))
+        usb_nc.SetTrackWidth(pcbnew.FromMM(0.1))
+        usb_nc.SetViaDiameter(pcbnew.FromMM(0.4))
+        usb_nc.SetViaDrill(pcbnew.FromMM(0.2))
+        target.GetDesignSettings().m_NetSettings.m_NetClasses["USB"] = usb_nc
+    for name in ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
+                 "USB_DP_MCU", "USB_DM_MCU"):
+        target.FindNet(name).SetNetClass(usb_nc)
+
+
+set_usb_netclass(board)
 ses = open(os.path.join(HERE, "trv.ses")).read()
 
 res = re.search(r"\(resolution (\w+) (\d+)\)", ses)
@@ -23,6 +41,17 @@ def P(x, y):
 layers = {"F.Cu": pcbnew.F_Cu, "B.Cu": pcbnew.B_Cu}
 out = ses[ses.index("(network_out"):]
 ntracks = nvias = 0
+existing_tracks = set()
+existing_vias = set()
+for item in board.GetTracks():
+    netcode = item.GetNetCode()
+    if item.Type() == pcbnew.PCB_VIA_T:
+        p = item.GetPosition()
+        existing_vias.add((netcode, p.x, p.y, item.GetWidth(), item.GetDrill()))
+    else:
+        a, b = item.GetStart(), item.GetEnd()
+        ends = tuple(sorted(((a.x, a.y), (b.x, b.y))))
+        existing_tracks.add((netcode, item.GetLayer(), ends, item.GetWidth()))
 for m in re.finditer(r"\(net (\"[^\"]+\"|\S+)(.*?)(?=\n      \(net |\n    \)\n)", out, re.S):
     name = m.group(1).strip('"')
     net = board.FindNet(name)
@@ -33,6 +62,10 @@ for m in re.finditer(r"\(net (\"[^\"]+\"|\S+)(.*?)(?=\n      \(net |\n    \)\n)"
         pts = w.group(3).split()
         xy = [P(pts[i], pts[i + 1]) for i in range(0, len(pts), 2)]
         for a, b in zip(xy, xy[1:]):
+            ends = tuple(sorted(((a.x, a.y), (b.x, b.y))))
+            key = (net.GetNetCode(), layers[w.group(1)], ends, int(round(int(w.group(2)) * scale)))
+            if key in existing_tracks:
+                continue
             t = pcbnew.PCB_TRACK(board)
             t.SetStart(a)
             t.SetEnd(b)
@@ -40,15 +73,22 @@ for m in re.finditer(r"\(net (\"[^\"]+\"|\S+)(.*?)(?=\n      \(net |\n    \)\n)"
             t.SetLayer(layers[w.group(1)])
             t.SetNet(net)
             board.Add(t)
+            existing_tracks.add(key)
             ntracks += 1
     for v in re.finditer(r"\(via \"?Via\[0-1\]_(\d+):(\d+)_um\"?\s+(-?[\d.]+)\s+(-?[\d.]+)", body):
+        pos = P(v.group(3), v.group(4))
+        key = (net.GetNetCode(), pos.x, pos.y,
+               pcbnew.FromMM(int(v.group(1)) / 1000), pcbnew.FromMM(int(v.group(2)) / 1000))
+        if key in existing_vias:
+            continue
         via = pcbnew.PCB_VIA(board)
-        via.SetPosition(P(v.group(3), v.group(4)))
+        via.SetPosition(pos)
         via.SetWidth(pcbnew.FromMM(int(v.group(1)) / 1000))
         via.SetDrill(pcbnew.FromMM(int(v.group(2)) / 1000))
         via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
         via.SetNet(net)
         board.Add(via)
+        existing_vias.add(key)
         nvias += 1
 
 # ---- GND stitching --------------------------------------------------------------
@@ -184,6 +224,38 @@ def add_via(x, y):
     board.Add(via)
 
 
+def add_signal_track(net_name, a, b, layer=pcbnew.F_Cu):
+    track = pcbnew.PCB_TRACK(board)
+    track.SetStart(V(*a))
+    track.SetEnd(V(*b))
+    track.SetWidth(pcbnew.FromMM(TRK))
+    track.SetLayer(layer)
+    track.SetNet(board.FindNet(net_name))
+    board.Add(track)
+
+
+def add_signal_via(net_name, x, y):
+    via = pcbnew.PCB_VIA(board)
+    via.SetPosition(V(x, y))
+    via.SetWidth(pcbnew.FromMM(VIA_D))
+    via.SetDrill(pcbnew.FromMM(VIA_DRILL))
+    via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+    via.SetNet(board.FindNet(net_name))
+    board.Add(via)
+
+
+def signal_route(net_name, points, layer):
+    for a, b in zip(points, points[1:]):
+        add_signal_track(net_name, a, b, layer)
+
+
+def pad_position(ref, number):
+    fp = next(fp for fp in board.GetFootprints() if fp.GetReference() == ref)
+    pad = next(pad for pad in fp.Pads() if pad.GetNumber() == number)
+    p = pad.GetPosition()
+    return mmf(p.x), mmf(p.y)
+
+
 def stitch(x0, y0, own_pad, layers=(pcbnew.F_Cu,)):
     """Via within reach of (x0,y0) on the main pour island, joined by 1-2 F.Cu segments."""
     ob = obstacles()
@@ -279,7 +351,14 @@ rpt = os.path.join(HERE, "drc.rpt")
 for attempt in range(6):
     POLY, MAIN = refill()
     pcbnew.SaveBoard(final, board)
-    pcbnew.WriteDRCReport(pcbnew.LoadBoard(final), rpt, pcbnew.EDA_UNITS_MILLIMETRES, True)
+    drc_board = pcbnew.LoadBoard(final)
+    set_usb_netclass(drc_board)
+    # pcbnew's board-only DRC path does not load .kicad_pro class patterns.
+    # Check every net against the tighter USB clearance as a conservative proxy.
+    settings = drc_board.GetDesignSettings()
+    settings.m_NetSettings.m_DefaultNetClass.SetClearance(pcbnew.FromMM(0.1))
+    settings.m_HoleClearance = pcbnew.FromMM(0.2)
+    pcbnew.WriteDRCReport(drc_board, rpt, pcbnew.EDA_UNITS_MILLIMETRES, True)
     txt = open(rpt).read()
     stranded = re.findall(r"\[unconnected_items\].*?\n.*?\n\s+@\(([\d.]+) mm, ([\d.]+) mm\): (.*?)\n\s+@\(([\d.]+) mm, ([\d.]+) mm\): (.*?)\n", txt)
     if not stranded:

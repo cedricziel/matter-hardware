@@ -12,6 +12,7 @@ Component side (F.Cu) faces the batteries; device "up" is -y.
 """
 import math
 import os
+import re
 import sys
 import pcbnew
 
@@ -34,6 +35,7 @@ SOT89 = ("Package_TO_SOT_SMD", "SOT-89-3")
 SOIC8 = ("Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm")
 PAD = ("TestPoint", "TestPoint_THTPad_D2.0mm_Drill1.0mm")
 HOLE = ("MountingHole", "MountingHole_3.2mm_M3")
+USB_C = ("Connector_USB", "USB_C_Receptacle_HRO_TYPE-C-31-M-12")
 
 
 def hdr(n):
@@ -50,7 +52,7 @@ PARTS = {
         "15": "IO9", "16": "DISP_CLK", "17": "DISP_DIN", "18": "DISP_CS",
         "19": "DISP_EN", "20": "SDA", "21": "SCL",
         "24": "RXD", "25": "TXD", "26": "ISENSE", "27": "VBAT_SENSE",
-        "28": "GND", "29": "GND"}),
+        "13": "USB_DM_MCU", "14": "USB_DP_MCU", "28": "GND", "29": "GND"}),
     "R3": (R0805, "10k", -7.5, 3.0, 0, {"1": "+3V3", "2": "EN"}),
     "C8": (C0805, "1u", -3.5, 3.0, 0, {"1": "EN", "2": "GND"}),
     "R4": (R0805, "10k", 4.5, 3.0, 0, {"1": "+3V3", "2": "IO8"}),
@@ -58,6 +60,18 @@ PARTS = {
     "C4": (C0805, "100n", -13.6, -19.6, 0, {"1": "+3V3", "2": "GND"}),
     "J2": (hdr(6), "PROG GND 3V3 TX RX EN IO9", -6.35, 7.6, 90, {
         "1": "GND", "2": "+3V3", "3": "TXD", "4": "RXD", "5": "EN", "6": "IO9"}),
+    # USB-C native USB Serial/JTAG service port. Rotated 90° so the mating
+    # face points radially out through the +X shell aperture.
+    "J7": (USB_C, "USB-C UPDATE (data only)", 25.3, -0.5, 90, {
+        "A1": "GND", "A4": "USB_VBUS", "A5": "USB_CC1", "A6": "USB_DP_CONN",
+        "A7": "USB_DM_CONN", "A9": "USB_VBUS", "A12": "GND", "B1": "GND",
+        "B4": "USB_VBUS", "B5": "USB_CC2", "B6": "USB_DP_CONN", "B7": "USB_DM_CONN",
+        "B9": "USB_VBUS", "B12": "GND", "S1": "GND"}),
+    "R14": (R0805, "5.1k", 10.0, 6.0, 0, {"1": "USB_CC1", "2": "GND"}),
+    "R15": (R0805, "5.1k", 17.0, 17.0, 0, {"1": "USB_CC2", "2": "GND"}),
+    "U7": (SOT236, "USBLC6-2SC6", 24.25, 6.7, 0, {
+        "1": "USB_DP_CONN", "6": "USB_DP_MCU", "3": "USB_DM_CONN", "4": "USB_DM_MCU",
+        "2": "GND", "5": "USB_VBUS"}),
 
     # ---- power -----------------------------------------------------------
     "J1": (PAD, "BAT+", 19.3, -17.6, 0, {"1": "VBAT_RAW"}),
@@ -66,10 +80,10 @@ PARTS = {
     "U2": (SOT89, "HT7833", 14.6, -9.6, 0, {"1": "GND", "2": "VBAT", "3": "+3V3"}),
     "C1": (C0805, "10u", 19.6, -9.6, 90, {"1": "VBAT", "2": "GND"}),
     "C2": (C0805, "10u", 22.4, -9.6, 90, {"1": "+3V3", "2": "GND"}),
-    "C3": (CTAN, "220u 6.3V", 17.6, -3.6, 0, {"1": "+3V3", "2": "GND"}),
+    "C3": (CTAN, "220u 6.3V", 15.0, -3.6, 0, {"1": "+3V3", "2": "GND"}),
     "R1": (R0805, "1M", 13.4, 2.2, 0, {"1": "VBAT", "2": "VBAT_SENSE"}),
     "R2": (R0805, "1M", 17.5, 2.2, 0, {"1": "VBAT_SENSE", "2": "GND"}),
-    "C7": (C0805, "100n", 21.6, 2.2, 0, {"1": "VBAT_SENSE", "2": "GND"}),
+    "C7": (C0805, "100n", 14.0, 6.5, 0, {"1": "VBAT_SENSE", "2": "GND"}),
 
     # ---- touch (3x TTP223, copper-tape electrodes on wires) ---------------
     "U4": (SOT236, "TTP223-BA6", -12.9, -15.0, 0, {"1": "T_MINUS", "2": "GND", "3": "TS_MINUS", "5": "+3V3"}),
@@ -147,10 +161,19 @@ def build(edge_r=BOARD_R, pour=True):
     nc.SetTrackWidth(mm(0.3))
     nc.SetViaDiameter(mm(0.7))
     nc.SetViaDrill(mm(0.35))
-    ds.m_TrackMinWidth = mm(0.2)
-    ds.m_ViasMinSize = mm(0.6)
-    ds.m_MinThroughDrill = mm(0.3)
+    ds.m_TrackMinWidth = mm(0.1)
+    ds.m_ViasMinSize = mm(0.4)
+    ds.m_MinThroughDrill = mm(0.2)
+    ds.m_HoleClearance = mm(0.2)
     ds.m_CopperEdgeClearance = mm(0.4)
+
+    usb_nc = pcbnew.NETCLASS(board)
+    usb_nc.SetName("USB")
+    usb_nc.SetClearance(mm(0.1))
+    usb_nc.SetTrackWidth(mm(0.1))
+    usb_nc.SetViaDiameter(mm(0.4))
+    usb_nc.SetViaDrill(mm(0.2))
+    ds.m_NetSettings.m_NetClasses["USB"] = usb_nc
 
     nets = {}
 
@@ -183,6 +206,10 @@ def build(edge_r=BOARD_R, pour=True):
             sys.exit("%s: pads %s not in footprint" % (ref, missing))
         if ref.startswith("H"):
             fp.Reference().SetVisible(False)
+
+    for name in ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
+                 "USB_DP_MCU", "USB_DM_MCU"):
+        net(name).SetNetClass(usb_nc)
 
     # outline
     edge = pcbnew.PCB_SHAPE(board)
@@ -233,8 +260,45 @@ def build(edge_r=BOARD_R, pour=True):
     return board
 
 
+def add_usb_fanouts(board):
+    """Add connector-side vias where the dense USB-C pad row fans out."""
+    fp = next(f for f in board.GetFootprints() if f.GetReference() == "J7")
+    fanouts = {"A5": -1.455, "A6": -1.455, "A7": -1.905,
+               "B5": -1.455, "B6": -1.455, "B7": -1.805}
+    for number, dx in fanouts.items():
+        pad = next(p for p in fp.Pads() if p.GetNumber() == number)
+        center = pad.GetPosition()
+        x0, y0 = pcbnew.ToMM(center.x), pcbnew.ToMM(center.y)
+        net = pad.GetNetCode()
+        via_x, via_y = x0 + dx, y0
+        points = [(x0, y0), (via_x, via_y)]
+        for (x1, y1), (x2, y2) in zip(points, points[1:]):
+            track = pcbnew.PCB_TRACK(board)
+            track.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(x1), pcbnew.FromMM(y1)))
+            track.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(x2), pcbnew.FromMM(y2)))
+            track.SetWidth(pcbnew.FromMM(0.1))
+            track.SetLayer(pcbnew.F_Cu)
+            track.SetNetCode(net)
+            board.Add(track)
+        via = pcbnew.PCB_VIA(board)
+        via.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(via_x), pcbnew.FromMM(via_y)))
+        via.SetWidth(pcbnew.FromMM(0.4))
+        via.SetDrill(pcbnew.FromMM(0.2))
+        via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+        via.SetNetCode(net)
+        board.Add(via)
+
+
+def assign_usb_netclass(board):
+    usb_nc = next(nc for nc in board.GetAllNetClasses().values() if nc.GetName() == "USB")
+    for name in ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
+                 "USB_DP_MCU", "USB_DM_MCU"):
+        board.FindNet(name).SetNetClass(usb_nc)
+
+
 if __name__ == "__main__":
     b = build()
+    add_usb_fanouts(b)
     out = os.path.join(HERE, "trv_unrouted.kicad_pcb")
     pcbnew.SaveBoard(out, b)
     b = pcbnew.LoadBoard(out)
@@ -242,7 +306,24 @@ if __name__ == "__main__":
     # pour, so GND is routed as a real net instead of being assumed to reach a plane
     tmp = os.path.join(HERE, "_dsn_tmp.kicad_pcb")
     pcbnew.SaveBoard(tmp, build(BOARD_R - 0.7, pour=False))
-    ok = pcbnew.ExportSpecctraDSN(pcbnew.LoadBoard(tmp), os.path.join(HERE, "trv.dsn"))
+    dsn_board = pcbnew.LoadBoard(tmp)
+    assign_usb_netclass(dsn_board)
+    add_usb_fanouts(dsn_board)
+    dsn_path = os.path.join(HERE, "trv.dsn")
+    ok = pcbnew.ExportSpecctraDSN(dsn_board, dsn_path)
+    if ok:
+        dsn = open(dsn_path).read()
+        usb_names = ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
+                     "USB_DP_MCU", "USB_DM_MCU")
+        default_start = dsn.index("(class kicad_default")
+        usb_start = dsn.index("(class USB", default_start)
+        default = dsn[default_start:usb_start]
+        members, rules = default.split("(circuit", 1)
+        for name in usb_names:
+            members = re.sub(r"\b" + name + r"\b", "", members)
+        dsn = (dsn[:default_start] + members + "(circuit" + rules +
+               dsn[usb_start:].replace("(class USB\n", "(class USB " + " ".join(usb_names) + "\n", 1))
+        open(dsn_path, "w").write(dsn)
     for f in os.listdir(HERE):
         if f.startswith("_dsn_tmp"):
             os.remove(os.path.join(HERE, f))
