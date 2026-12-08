@@ -39,7 +39,7 @@ pub fn regulate(
     battery_critical: bool,
     force: bool,
 ) -> i32 {
-    let current = unsafe { crate::valve::valve_get_open() };
+    let current = unsafe { crate::valve::valve_get_position() };
     let target = regulator.target(
         temp,
         setpoint,
@@ -55,6 +55,6 @@ pub fn regulate(
         if crate::valve::valve_is_homed() && (force || worth_it) && target != current {
             let _ = crate::valve::valve_set_open(target);
         }
-        crate::valve::valve_get_open().max(0)
+        target.clamp(0, 100)
     }
 }

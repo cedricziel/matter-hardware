@@ -65,25 +65,34 @@ mod example {
         ThermostatHooks,
     };
     use rs_matter_espidf::matter::dm::clusters::basic_info::BasicInfoConfig;
+    use rs_matter_espidf::matter::dm::clusters::decl::power_source::{
+        self as power_cluster, ClusterHandler as _,
+    };
     use rs_matter_espidf::matter::dm::clusters::decl::thermostat as thermostat_cluster;
+    use rs_matter_espidf::matter::dm::clusters::decl::valve_configuration_and_control as valve_cluster;
     use rs_matter_espidf::matter::dm::clusters::desc::{self, ClusterHandler as _, DescHandler};
     use rs_matter_espidf::matter::dm::clusters::icd_mgmt::{
         ClusterHandler as _, Icd, IcdModeConfig, SitIcdMgmtHandler,
     };
     use rs_matter_espidf::matter::dm::clusters::identify::{
-        self, ClusterHandler as _, IdentifyAction, IdentifyHooks, IdentifyTypeEnum,
+        self, IdentifyAction, IdentifyHooks, IdentifyTypeEnum,
     };
     use rs_matter_espidf::matter::dm::devices::test::{
         DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET,
     };
     use rs_matter_espidf::matter::dm::devices::{DEV_TYPE_ROOT_NODE, DEV_TYPE_THERMOSTAT};
     use rs_matter_espidf::matter::dm::endpoints::ROOT_ENDPOINT_ID;
-    use rs_matter_espidf::matter::dm::{Async, Cluster, Dataver, EmptyHandler, Endpoint, Node};
-    use rs_matter_espidf::matter::error::Error;
+    use rs_matter_espidf::matter::dm::{
+        ArrayAttributeRead, Async, Cluster, Dataver, EmptyHandler, Endpoint, Handler,
+        HandlerContext, InvokeContext, InvokeReply, LifecycleOp, MatchContext, Node,
+        NonBlockingHandler, ReadContext, ReadReply, Reply, WriteContext,
+    };
+    use rs_matter_espidf::matter::error::{Error, ErrorCode};
+    use rs_matter_espidf::matter::persist::Persist;
     use rs_matter_espidf::matter::persist::VENDOR_KEYS_START;
     use rs_matter_espidf::matter::stack::wireless::BTP_BUMP_SIZE;
     use rs_matter_espidf::matter::stack::MatterStack;
-    use rs_matter_espidf::matter::utils::futures::{select, Coalesce, Either};
+    use rs_matter_espidf::matter::utils::futures::{select, Either};
     use rs_matter_espidf::matter::utils::init::InitMaybeUninit;
     use rs_matter_espidf::matter::utils::sync::MaybeSend;
     use rs_matter_espidf::matter::{clusters, devices, with};
@@ -101,7 +110,8 @@ mod example {
     use esp_idf_svc::sys::esp_restart;
     use firmware_base::{battery_level, battery_percent, Regulator};
     use futures::future::Either as FuturesEither;
-    use trv_firmware::control::{self, MODE_HEAT, MODE_OFF};
+    use rs_matter_espidf::matter::tlv::FromTLV;
+    use trv_firmware::control;
     use trv_firmware::{
         BATTERY_CRIT_MV, BATTERY_EMPTY_MV, BATTERY_FULL_MV, BATTERY_WARN_MV, DEFAULT_SETPOINT,
         SAMPLE_PERIOD_S,
@@ -242,22 +252,43 @@ mod example {
         let state = Arc::new(Mutex::new(TrvSnapshot::default()));
         let (control_tx, control_rx) = mpsc::channel();
         let (updates_tx, updates_rx) = async_channel::unbounded();
+        let (demand_updates_tx, demand_updates_rx) = async_channel::unbounded();
+        let (position_updates_tx, position_updates_rx) = async_channel::unbounded();
+        let (battery_updates_tx, battery_updates_rx) = async_channel::unbounded();
         let (reset_tx, reset_rx) = async_channel::bounded(1);
         let valve = RadiatorValve {
             state: Arc::clone(&state),
             control_events: control_tx.clone(),
             updates: updates_rx,
         };
+        let thermostat_dataver = Dataver::new_rand(&mut weak_rand);
         let thermostat = thermostat::ThermostatHandler::new(
-            Dataver::new_rand(&mut weak_rand),
+            thermostat_dataver.clone(),
             VALVE_ENDPOINT_ID,
             VENDOR_KEYS_START + 0x10,
-            &valve,
+            valve,
         );
+        let thermostat = ThermostatExtension {
+            inner: thermostat::HandlerAdaptor(&thermostat),
+            state: Arc::clone(&state),
+            dataver: thermostat_dataver,
+            demand_updates: demand_updates_rx,
+            control_events: control_tx.clone(),
+        };
         let identify = identify::IdentifyHandler::new_with(
             Dataver::new_rand(&mut weak_rand),
             IdentifyBridge(control_tx.clone()),
         );
+        let valve_position = ValvePositionHandler {
+            state: Arc::clone(&state),
+            dataver: Dataver::new_rand(&mut weak_rand),
+            updates: position_updates_rx,
+        };
+        let battery_source = BatteryPowerSource {
+            state: Arc::clone(&state),
+            dataver: Dataver::new_rand(&mut weak_rand),
+            updates: battery_updates_rx,
+        };
 
         // Chain our endpoint clusters
         let handler = EmptyHandler
@@ -283,11 +314,19 @@ mod example {
             // Our thermostat cluster, on Endpoint 1
             .chain(
                 |e, c| e == VALVE_ENDPOINT_ID && c == RadiatorValve::CLUSTER.id,
-                Async(thermostat::HandlerAdaptor(&thermostat)),
+                Async(&thermostat),
             )
             .chain(
                 |e, c| e == VALVE_ENDPOINT_ID && c == identify::CLUSTER.id,
                 Async(identify.adapt()),
+            )
+            .chain(
+                |e, c| e == VALVE_ENDPOINT_ID && c == ValvePositionHandler::CLUSTER.id,
+                Async(&valve_position),
+            )
+            .chain(
+                |e, c| e == VALVE_ENDPOINT_ID && c == BatteryPowerSource::CLUSTER.id,
+                Async(power_cluster::HandlerAdaptor(&battery_source)),
             )
             // Each Endpoint needs a Descriptor cluster too
             .chain(
@@ -306,7 +345,15 @@ mod example {
             .stack_size(8192)
             .spawn(move || {
                 control_loop(
-                    touch_rx, control_rx, state, updates_tx, reset_tx, no_fabrics,
+                    touch_rx,
+                    control_rx,
+                    state,
+                    updates_tx,
+                    demand_updates_tx,
+                    position_updates_tx,
+                    battery_updates_tx,
+                    reset_tx,
+                    no_fabrics,
                 )
             })?;
 
@@ -432,13 +479,17 @@ mod example {
         control_events: Receiver<ControlEvent>,
         state: Arc<Mutex<TrvSnapshot>>,
         updates: async_channel::Sender<OutOfBandMessage>,
+        demand_updates: async_channel::Sender<()>,
+        position_updates: async_channel::Sender<()>,
+        battery_updates: async_channel::Sender<()>,
         reset: async_channel::Sender<()>,
         no_fabrics: bool,
     ) {
         let mut regulator = Regulator::new();
-        let mut temp = read_temperature();
+        let mut raw_temp = read_temperature();
+        let mut temp = calibrated_temperature(raw_temp, state.lock().unwrap().calibration_deci_c);
         publish_temperature(&state, &updates, temp);
-        publish_battery(&state);
+        publish_battery(&state, &battery_updates);
 
         if no_fabrics {
             control::show_text(c"PA");
@@ -472,6 +523,8 @@ mod example {
                     &mut regulator,
                     temp,
                     &updates,
+                    &demand_updates,
+                    &position_updates,
                     &reset,
                     &mut display_deadline,
                     &mut last_step,
@@ -483,13 +536,27 @@ mod example {
 
             match control_events.recv_timeout(timeout) {
                 Ok(ControlEvent::RemoteChange) => {
-                    let snapshot = *state.lock().unwrap();
-                    control::regulate(
+                    update_control_metrics(
                         &mut regulator,
                         temp,
-                        snapshot.setpoint,
-                        snapshot.mode as u8,
-                        snapshot.battery_critical,
+                        &state,
+                        &updates,
+                        &demand_updates,
+                        &position_updates,
+                        true,
+                    );
+                }
+                Ok(ControlEvent::CalibrationChanged) => {
+                    temp =
+                        calibrated_temperature(raw_temp, state.lock().unwrap().calibration_deci_c);
+                    publish_temperature(&state, &updates, temp);
+                    update_control_metrics(
+                        &mut regulator,
+                        temp,
+                        &state,
+                        &updates,
+                        &demand_updates,
+                        &position_updates,
                         true,
                     );
                 }
@@ -508,12 +575,13 @@ mod example {
 
             if now >= next_sample {
                 next_sample = now + Duration::from_secs(SAMPLE_PERIOD_S);
-                temp = read_temperature();
+                raw_temp = read_temperature();
+                temp = calibrated_temperature(raw_temp, state.lock().unwrap().calibration_deci_c);
                 publish_temperature(&state, &updates, temp);
                 samples += 1;
                 let mut battery_critical = state.lock().unwrap().battery_critical;
                 if samples.is_multiple_of(30) {
-                    publish_battery(&state);
+                    publish_battery(&state, &battery_updates);
                     battery_critical = state.lock().unwrap().battery_critical;
                 }
                 if now >= next_exercise
@@ -526,21 +594,52 @@ mod example {
                     let _ = unsafe { trv_firmware::valve::valve_set_open(100) };
                     let _ = unsafe { trv_firmware::valve::valve_set_open(keep) };
                 }
-                let snapshot = *state.lock().unwrap();
-                let opening = control::regulate(
+                update_control_metrics(
                     &mut regulator,
                     temp,
-                    snapshot.setpoint,
-                    snapshot.mode as u8,
-                    battery_critical,
+                    &state,
+                    &updates,
+                    &demand_updates,
+                    &position_updates,
                     false,
                 );
-                let running = snapshot.mode == SystemModeEnum::Heat && opening > 0;
-                if running != snapshot.running {
-                    state.lock().unwrap().running = running;
-                    let _ = updates.try_send(OutOfBandMessage::RunningState);
-                }
             }
+        }
+    }
+
+    fn update_control_metrics(
+        regulator: &mut Regulator,
+        temp: Option<f32>,
+        state: &Arc<Mutex<TrvSnapshot>>,
+        updates: &async_channel::Sender<OutOfBandMessage>,
+        demand_updates: &async_channel::Sender<()>,
+        position_updates: &async_channel::Sender<()>,
+        force: bool,
+    ) {
+        let snapshot = *state.lock().unwrap();
+        let demand = control::regulate(
+            regulator,
+            temp,
+            snapshot.setpoint,
+            snapshot.mode as u8,
+            snapshot.battery_critical,
+            force,
+        ) as u8;
+        let position = unsafe { trv_firmware::valve::valve_get_position() };
+        let running = snapshot.mode == SystemModeEnum::Heat && position > 0;
+        let mut state = state.lock().unwrap();
+        if demand != state.demand_pct {
+            state.demand_pct = demand;
+            let _ = demand_updates.try_send(());
+            let _ = position_updates.try_send(());
+        }
+        if position != state.position_pct {
+            state.position_pct = position;
+            let _ = position_updates.try_send(());
+        }
+        if running != state.running {
+            state.running = running;
+            let _ = updates.try_send(OutOfBandMessage::RunningState);
         }
     }
 
@@ -550,6 +649,8 @@ mod example {
         regulator: &mut Regulator,
         temp: Option<f32>,
         updates: &async_channel::Sender<OutOfBandMessage>,
+        demand_updates: &async_channel::Sender<()>,
+        position_updates: &async_channel::Sender<()>,
         reset: &async_channel::Sender<()>,
         display_deadline: &mut Instant,
         last_step: &mut Instant,
@@ -557,7 +658,6 @@ mod example {
     ) -> bool {
         let was_on = unsafe { trv_firmware::display::display_is_on() };
         let snapshot = *state.lock().unwrap();
-        let battery_critical = snapshot.battery_critical;
         match event {
             EV_TOUCH_MINUS | EV_TOUCH_PLUS => {
                 let mut setpoint = snapshot.setpoint;
@@ -572,12 +672,13 @@ mod example {
                     state.lock().unwrap().setpoint = next;
                     setpoint = next;
                     let _ = updates.try_send(OutOfBandMessage::OccupiedHeatingSetpoint(next));
-                    let _ = control::regulate(
+                    update_control_metrics(
                         regulator,
                         temp,
-                        next,
-                        snapshot.mode as u8,
-                        battery_critical,
+                        state,
+                        updates,
+                        demand_updates,
+                        position_updates,
                         false,
                     );
                     *last_step = Instant::now();
@@ -590,12 +691,13 @@ mod example {
                     control::show_text(c"Ad");
                     *valve_error = unsafe { trv_firmware::valve::valve_adapt() } != 0;
                     control::show_setpoint(snapshot.setpoint, snapshot.mode as u8, *valve_error);
-                    control::regulate(
+                    update_control_metrics(
                         regulator,
                         temp,
-                        snapshot.setpoint,
-                        snapshot.mode as u8,
-                        battery_critical,
+                        state,
+                        updates,
+                        demand_updates,
+                        position_updates,
                         true,
                     );
                 } else if was_on {
@@ -607,12 +709,13 @@ mod example {
                     state.lock().unwrap().mode = mode;
                     let _ = updates.try_send(OutOfBandMessage::SystemMode(mode));
                     control::show_setpoint(snapshot.setpoint, mode as u8, *valve_error);
-                    control::regulate(
+                    update_control_metrics(
                         regulator,
                         temp,
-                        snapshot.setpoint,
-                        mode as u8,
-                        battery_critical,
+                        state,
+                        updates,
+                        demand_updates,
+                        position_updates,
                         true,
                     );
                 } else {
@@ -639,6 +742,10 @@ mod example {
         (result == 0 && temperature.is_finite()).then_some(temperature)
     }
 
+    fn calibrated_temperature(raw: Option<f32>, calibration_deci_c: i8) -> Option<f32> {
+        raw.map(|temperature| temperature + f32::from(calibration_deci_c) / 10.0)
+    }
+
     fn publish_temperature(
         state: &Arc<Mutex<TrvSnapshot>>,
         updates: &async_channel::Sender<OutOfBandMessage>,
@@ -652,13 +759,17 @@ mod example {
         }
     }
 
-    fn publish_battery(state: &Arc<Mutex<TrvSnapshot>>) {
+    fn publish_battery(state: &Arc<Mutex<TrvSnapshot>>, updates: &async_channel::Sender<()>) {
         let millivolts = unsafe { battery_read_mv() };
         let level = battery_level(millivolts, BATTERY_WARN_MV, BATTERY_CRIT_MV);
-        let _percent_remaining = battery_percent(millivolts, BATTERY_EMPTY_MV, BATTERY_FULL_MV) * 2;
         let mut state = state.lock().unwrap();
+        let changed = state.battery_mv != millivolts || state.battery_critical != (level == 2);
         state.battery_mv = millivolts;
         state.battery_critical = level == 2;
+        drop(state);
+        if changed {
+            let _ = updates.try_send(());
+        }
     }
 
     /// The Matter stack is allocated statically to avoid
@@ -689,8 +800,11 @@ mod example {
     struct TrvSnapshot {
         mode: SystemModeEnum,
         setpoint: i16,
+        calibration_deci_c: i8,
         temperature_centi_c: Option<i16>,
         running: bool,
+        demand_pct: u8,
+        position_pct: i32,
         battery_mv: i32,
         battery_critical: bool,
     }
@@ -700,8 +814,11 @@ mod example {
             Self {
                 mode: SystemModeEnum::Heat,
                 setpoint: DEFAULT_SETPOINT,
+                calibration_deci_c: 0,
                 temperature_centi_c: None,
                 running: false,
+                demand_pct: 0,
+                position_pct: -1,
                 battery_mv: 0,
                 battery_critical: false,
             }
@@ -711,6 +828,7 @@ mod example {
     #[derive(Clone, Copy)]
     enum ControlEvent {
         RemoteChange,
+        CalibrationChanged,
         Identify,
     }
 
@@ -748,6 +866,8 @@ mod example {
                     | thermostat_cluster::AttributeId::MinHeatSetpointLimit
                     | thermostat_cluster::AttributeId::MaxHeatSetpointLimit
                     | thermostat_cluster::AttributeId::ThermostatRunningState
+                    | thermostat_cluster::AttributeId::LocalTemperatureCalibration
+                    | thermostat_cluster::AttributeId::PIHeatingDemand
             ))
             .with_cmds(with!(thermostat_cluster::CommandId::SetpointRaiseLower))
             .with_events(with!());
@@ -816,6 +936,412 @@ mod example {
         }
     }
 
+    const CALIBRATION_KEY: u16 = VENDOR_KEYS_START + 0x11;
+
+    struct ThermostatExtension<'a> {
+        inner: thermostat::HandlerAdaptor<&'a thermostat::ThermostatHandler<RadiatorValve>>,
+        state: Arc<Mutex<TrvSnapshot>>,
+        dataver: Dataver,
+        demand_updates: async_channel::Receiver<()>,
+        control_events: mpsc::Sender<ControlEvent>,
+    }
+
+    impl Handler for ThermostatExtension<'_> {
+        fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error> {
+            let attr_id = ctx.attr().attr_id;
+            if attr_id == thermostat_cluster::AttributeId::LocalTemperatureCalibration as u32 {
+                ctx.attr().check_dataver(self.dataver.get())?;
+                if let Some(reply) = reply.with_dataver(self.dataver.get())? {
+                    reply.set(self.state.lock().unwrap().calibration_deci_c)?;
+                }
+                return Ok(());
+            }
+            if attr_id == thermostat_cluster::AttributeId::PIHeatingDemand as u32 {
+                ctx.attr().check_dataver(self.dataver.get())?;
+                if let Some(reply) = reply.with_dataver(self.dataver.get())? {
+                    reply.set(self.state.lock().unwrap().demand_pct)?;
+                }
+                return Ok(());
+            }
+            self.inner.read(ctx, reply)
+        }
+
+        fn write(&self, ctx: impl WriteContext) -> Result<(), Error> {
+            if ctx.attr().attr_id
+                != thermostat_cluster::AttributeId::LocalTemperatureCalibration as u32
+            {
+                return self.inner.write(ctx);
+            }
+            ctx.attr().check_dataver(self.dataver.get())?;
+            if ctx.attr().is_system() {
+                return Err(ErrorCode::InvalidAction.into());
+            }
+            let value = i8::from_tlv(ctx.data())?;
+            if !(-20..=20).contains(&value) {
+                return Err(ErrorCode::ConstraintError.into());
+            }
+            Persist::strict(ctx.kv()).store_tlv(CALIBRATION_KEY, value)?;
+            self.state.lock().unwrap().calibration_deci_c = value;
+            ctx.notify_changed();
+            let _ = self.control_events.send(ControlEvent::CalibrationChanged);
+            Ok(())
+        }
+
+        fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), Error> {
+            self.inner.invoke(ctx, reply)
+        }
+
+        fn bump_dataver(&self, ctx: impl MatchContext) {
+            self.inner.bump_dataver(&ctx);
+            self.dataver.changed();
+        }
+
+        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+            match op {
+                LifecycleOp::Startup => {
+                    if let Some(value) =
+                        Persist::strict(ctx.kv()).load_tlv::<i8>(CALIBRATION_KEY)?
+                    {
+                        if (-20..=20).contains(&value) {
+                            self.state.lock().unwrap().calibration_deci_c = value;
+                        }
+                    }
+                }
+                LifecycleOp::FactoryReset => {
+                    Persist::strict(ctx.kv()).remove(CALIBRATION_KEY)?;
+                    self.state.lock().unwrap().calibration_deci_c = 0;
+                }
+                _ => {}
+            }
+            self.inner.lifecycle(&ctx, op)
+        }
+
+        fn run(
+            &self,
+            ctx: impl HandlerContext,
+        ) -> impl core::future::Future<Output = Result<(), Error>> + MaybeSend {
+            let inner = &self.inner;
+            let demand_updates = self.demand_updates.clone();
+            let dataver = self.dataver.clone();
+            async move {
+                let mut inner_run = pin!(inner.run(&ctx));
+                loop {
+                    let mut demand_update = pin!(demand_updates.recv());
+                    match futures::future::select(&mut inner_run, &mut demand_update).await {
+                        FuturesEither::Left((result, _)) => return result,
+                        FuturesEither::Right((Ok(()), _)) => {
+                            dataver.changed();
+                            ctx.notify_attr_changed(
+                                VALVE_ENDPOINT_ID,
+                                thermostat_cluster::FULL_CLUSTER.id,
+                                thermostat_cluster::AttributeId::PIHeatingDemand as u32,
+                            );
+                        }
+                        FuturesEither::Right((Err(_), _)) => {
+                            core::future::pending::<()>().await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    impl NonBlockingHandler for ThermostatExtension<'_> {}
+
+    struct ValvePositionHandler {
+        state: Arc<Mutex<TrvSnapshot>>,
+        dataver: Dataver,
+        updates: async_channel::Receiver<()>,
+    }
+
+    impl ValvePositionHandler {
+        const CLUSTER: Cluster<'static> = valve_cluster::FULL_CLUSTER
+            .with_features(valve_cluster::Feature::LEVEL.bits())
+            .with_attrs(with!(required;
+                valve_cluster::AttributeId::CurrentState
+                    | valve_cluster::AttributeId::TargetState
+                    | valve_cluster::AttributeId::CurrentLevel
+                    | valve_cluster::AttributeId::TargetLevel
+                    | valve_cluster::AttributeId::DefaultOpenLevel
+                    | valve_cluster::AttributeId::LevelStep
+            ))
+            .with_cmds(with!())
+            .with_events(with!());
+    }
+
+    impl Handler for ValvePositionHandler {
+        fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error> {
+            let snapshot = *self.state.lock().unwrap();
+            let dataver = self.dataver.get();
+            let attr_id = ctx.attr().attr_id;
+            ctx.attr().check_dataver(dataver)?;
+            let Some(reply) = reply.with_dataver(dataver)? else {
+                return Ok(());
+            };
+            match attr_id {
+                id if id == valve_cluster::AttributeId::CurrentState as u32 => {
+                    let value =
+                        (snapshot.position_pct >= 0).then_some(if snapshot.position_pct > 0 {
+                            valve_cluster::ValveStateEnum::Open
+                        } else {
+                            valve_cluster::ValveStateEnum::Closed
+                        });
+                    reply.set(rs_matter_espidf::matter::tlv::Nullable::new(value))?;
+                }
+                id if id == valve_cluster::AttributeId::TargetState as u32 => {
+                    let value = if snapshot.demand_pct > 0 {
+                        valve_cluster::ValveStateEnum::Open
+                    } else {
+                        valve_cluster::ValveStateEnum::Closed
+                    };
+                    reply.set(rs_matter_espidf::matter::tlv::Nullable::some(value))?;
+                }
+                id if id == valve_cluster::AttributeId::CurrentLevel as u32 => {
+                    let value = (snapshot.position_pct >= 0).then_some(snapshot.position_pct as u8);
+                    reply.set(rs_matter_espidf::matter::tlv::Nullable::new(value))?;
+                }
+                id if id == valve_cluster::AttributeId::TargetLevel as u32 => {
+                    reply.set(rs_matter_espidf::matter::tlv::Nullable::some(
+                        snapshot.demand_pct,
+                    ))?;
+                }
+                id if id == valve_cluster::AttributeId::DefaultOpenLevel as u32 => {
+                    reply.set(100u8)?;
+                }
+                id if id == valve_cluster::AttributeId::LevelStep as u32 => {
+                    reply.set(1u8)?;
+                }
+                _ => return Err(ErrorCode::AttributeNotFound.into()),
+            }
+            Ok(())
+        }
+
+        fn bump_dataver(&self, _ctx: impl MatchContext) {
+            self.dataver.changed();
+        }
+
+        fn run(
+            &self,
+            ctx: impl HandlerContext,
+        ) -> impl core::future::Future<Output = Result<(), Error>> + MaybeSend {
+            let updates = self.updates.clone();
+            let dataver = self.dataver.clone();
+            async move {
+                while updates.recv().await.is_ok() {
+                    dataver.changed();
+                    for attr in [
+                        valve_cluster::AttributeId::CurrentState,
+                        valve_cluster::AttributeId::TargetState,
+                        valve_cluster::AttributeId::CurrentLevel,
+                        valve_cluster::AttributeId::TargetLevel,
+                    ] {
+                        ctx.notify_attr_changed(VALVE_ENDPOINT_ID, Self::CLUSTER.id, attr as u32);
+                    }
+                }
+                core::future::pending::<Result<(), Error>>().await
+            }
+        }
+    }
+
+    impl NonBlockingHandler for ValvePositionHandler {}
+
+    struct BatteryPowerSource {
+        state: Arc<Mutex<TrvSnapshot>>,
+        dataver: Dataver,
+        updates: async_channel::Receiver<()>,
+    }
+
+    impl power_cluster::ClusterHandler for BatteryPowerSource {
+        const CLUSTER: Cluster<'static> = power_cluster::FULL_CLUSTER
+            .with_features(
+                power_cluster::Feature::BATTERY.bits() | power_cluster::Feature::REPLACEABLE.bits(),
+            )
+            .with_attrs(with!(required;
+                power_cluster::AttributeId::BatVoltage
+                    | power_cluster::AttributeId::BatPercentRemaining
+                    | power_cluster::AttributeId::BatTimeRemaining
+                    | power_cluster::AttributeId::BatChargeLevel
+                    | power_cluster::AttributeId::BatReplacementNeeded
+                    | power_cluster::AttributeId::BatReplaceability
+                    | power_cluster::AttributeId::BatPresent
+                    | power_cluster::AttributeId::ActiveBatFaults
+                    | power_cluster::AttributeId::BatReplacementDescription
+                    | power_cluster::AttributeId::BatCommonDesignation
+                    | power_cluster::AttributeId::BatApprovedChemistry
+                    | power_cluster::AttributeId::BatQuantity
+            ))
+            .with_cmds(with!())
+            .with_events(with!());
+
+        fn dataver(&self) -> u32 {
+            self.dataver.get()
+        }
+
+        fn dataver_changed(&self) {
+            self.dataver.changed();
+        }
+
+        fn status(
+            &self,
+            _ctx: impl ReadContext,
+        ) -> Result<power_cluster::PowerSourceStatusEnum, Error> {
+            Ok(power_cluster::PowerSourceStatusEnum::Active)
+        }
+
+        fn order(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+            Ok(0)
+        }
+
+        fn description<P: rs_matter_espidf::matter::tlv::TLVBuilderParent>(
+            &self,
+            _ctx: impl ReadContext,
+            builder: rs_matter_espidf::matter::tlv::Utf8StrBuilder<P>,
+        ) -> Result<P, Error> {
+            Ok(builder.set("Battery")?)
+        }
+
+        fn endpoint_list<P: rs_matter_espidf::matter::tlv::TLVBuilderParent>(
+            &self,
+            _ctx: impl ReadContext,
+            builder: ArrayAttributeRead<
+                rs_matter_espidf::matter::tlv::ToTLVArrayBuilder<P, u16>,
+                rs_matter_espidf::matter::tlv::ToTLVBuilder<P, u16>,
+            >,
+        ) -> Result<P, Error> {
+            match builder {
+                ArrayAttributeRead::ReadAll(mut builder) => {
+                    builder = builder.push(&VALVE_ENDPOINT_ID)?;
+                    Ok(builder.end()?)
+                }
+                ArrayAttributeRead::ReadOne(0, builder) => Ok(builder.set(&VALVE_ENDPOINT_ID)?),
+                ArrayAttributeRead::ReadOne(_, _) => Err(ErrorCode::ConstraintError.into()),
+                ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
+            }
+        }
+
+        fn bat_voltage(
+            &self,
+            _ctx: impl ReadContext,
+        ) -> Result<rs_matter_espidf::matter::tlv::Nullable<u32>, Error> {
+            let millivolts = self.state.lock().unwrap().battery_mv;
+            Ok(rs_matter_espidf::matter::tlv::Nullable::new(
+                (millivolts > 0).then_some(millivolts as u32),
+            ))
+        }
+
+        fn bat_percent_remaining(
+            &self,
+            _ctx: impl ReadContext,
+        ) -> Result<rs_matter_espidf::matter::tlv::Nullable<u8>, Error> {
+            let millivolts = self.state.lock().unwrap().battery_mv;
+            Ok(rs_matter_espidf::matter::tlv::Nullable::new(
+                (millivolts > 0)
+                    .then_some(battery_percent(millivolts, BATTERY_EMPTY_MV, BATTERY_FULL_MV) * 2),
+            ))
+        }
+
+        fn bat_time_remaining(
+            &self,
+            _ctx: impl ReadContext,
+        ) -> Result<rs_matter_espidf::matter::tlv::Nullable<u32>, Error> {
+            Ok(rs_matter_espidf::matter::tlv::Nullable::none())
+        }
+
+        fn bat_charge_level(
+            &self,
+            _ctx: impl ReadContext,
+        ) -> Result<power_cluster::BatChargeLevelEnum, Error> {
+            let millivolts = self.state.lock().unwrap().battery_mv;
+            Ok(
+                match battery_level(millivolts, BATTERY_WARN_MV, BATTERY_CRIT_MV) {
+                    2 => power_cluster::BatChargeLevelEnum::Critical,
+                    1 => power_cluster::BatChargeLevelEnum::Warning,
+                    _ => power_cluster::BatChargeLevelEnum::OK,
+                },
+            )
+        }
+
+        fn bat_replacement_needed(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+            Ok(self.state.lock().unwrap().battery_critical)
+        }
+
+        fn bat_replaceability(
+            &self,
+            _ctx: impl ReadContext,
+        ) -> Result<power_cluster::BatReplaceabilityEnum, Error> {
+            Ok(power_cluster::BatReplaceabilityEnum::UserReplaceable)
+        }
+
+        fn bat_present(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+            Ok(self.state.lock().unwrap().battery_mv > 0)
+        }
+
+        fn active_bat_faults<P: rs_matter_espidf::matter::tlv::TLVBuilderParent>(
+            &self,
+            _ctx: impl ReadContext,
+            builder: ArrayAttributeRead<
+                rs_matter_espidf::matter::tlv::ToTLVArrayBuilder<P, power_cluster::BatFaultEnum>,
+                rs_matter_espidf::matter::tlv::ToTLVBuilder<P, power_cluster::BatFaultEnum>,
+            >,
+        ) -> Result<P, Error> {
+            match builder {
+                ArrayAttributeRead::ReadAll(builder) | ArrayAttributeRead::ReadNone(builder) => {
+                    Ok(builder.end()?)
+                }
+                ArrayAttributeRead::ReadOne(_, _) => Err(ErrorCode::ConstraintError.into()),
+            }
+        }
+
+        fn bat_replacement_description<P: rs_matter_espidf::matter::tlv::TLVBuilderParent>(
+            &self,
+            _ctx: impl ReadContext,
+            builder: rs_matter_espidf::matter::tlv::Utf8StrBuilder<P>,
+        ) -> Result<P, Error> {
+            Ok(builder.set("3x AA alkaline")?)
+        }
+
+        fn bat_common_designation(
+            &self,
+            _ctx: impl ReadContext,
+        ) -> Result<power_cluster::BatCommonDesignationEnum, Error> {
+            Ok(power_cluster::BatCommonDesignationEnum::AA)
+        }
+
+        fn bat_approved_chemistry(
+            &self,
+            _ctx: impl ReadContext,
+        ) -> Result<power_cluster::BatApprovedChemistryEnum, Error> {
+            Ok(power_cluster::BatApprovedChemistryEnum::Alkaline)
+        }
+
+        fn bat_quantity(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+            Ok(3)
+        }
+
+        fn run(
+            &self,
+            ctx: impl HandlerContext,
+        ) -> impl core::future::Future<Output = Result<(), Error>> + MaybeSend {
+            let updates = self.updates.clone();
+            let dataver = self.dataver.clone();
+            async move {
+                while updates.recv().await.is_ok() {
+                    dataver.changed();
+                    for attr in [
+                        power_cluster::AttributeId::BatVoltage,
+                        power_cluster::AttributeId::BatPercentRemaining,
+                        power_cluster::AttributeId::BatChargeLevel,
+                        power_cluster::AttributeId::BatReplacementNeeded,
+                        power_cluster::AttributeId::BatPresent,
+                    ] {
+                        ctx.notify_attr_changed(VALVE_ENDPOINT_ID, Self::CLUSTER.id, attr as u32);
+                    }
+                }
+                core::future::pending::<Result<(), Error>>().await
+            }
+        }
+    }
+
     /// The ICD Management cluster metadata, exactly as served by `SitIcdMgmtHandler`: a SIT-only
     /// device, which claims no ICD features and advertises no `ICD` DNS-SD TXT key.
     const ICD_MGMT_CLUSTER: Cluster<'static> = SitIcdMgmtHandler::CLUSTER;
@@ -847,7 +1373,9 @@ mod example {
                 clusters!(
                     DescHandler::CLUSTER,
                     RadiatorValve::CLUSTER,
-                    identify::CLUSTER
+                    identify::CLUSTER,
+                    ValvePositionHandler::CLUSTER,
+                    BatteryPowerSource::CLUSTER
                 ),
             ),
         ],
