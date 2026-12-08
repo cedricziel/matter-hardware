@@ -4,6 +4,7 @@ run DRC and write trv.kicad_pcb. KiCad 7's ImportSpecctraSES needs the GUI, so
 the session file is parsed here directly."""
 import os
 import re
+import subprocess
 import sys
 import pcbnew
 
@@ -351,17 +352,14 @@ rpt = os.path.join(HERE, "drc.rpt")
 for attempt in range(6):
     POLY, MAIN = refill()
     pcbnew.SaveBoard(final, board)
-    drc_board = pcbnew.LoadBoard(final)
-    set_usb_netclass(drc_board)
-    # pcbnew's board-only DRC path does not load .kicad_pro class patterns.
-    # Check every net against the tighter USB clearance as a conservative proxy.
-    settings = drc_board.GetDesignSettings()
-    settings.m_NetSettings.m_DefaultNetClass.SetClearance(pcbnew.FromMM(0.1))
-    settings.m_HoleClearance = pcbnew.FromMM(0.2)
-    pcbnew.WriteDRCReport(drc_board, rpt, pcbnew.EDA_UNITS_MILLIMETRES, True)
+    subprocess.run([sys.executable, os.path.join(HERE, "drc_check.py"), final, rpt],
+                   cwd=HERE, check=True)
     txt = open(rpt).read()
+    errors = re.findall(r"Severity: error", txt)
     stranded = re.findall(r"\[unconnected_items\].*?\n.*?\n\s+@\(([\d.]+) mm, ([\d.]+) mm\): (.*?)\n\s+@\(([\d.]+) mm, ([\d.]+) mm\): (.*?)\n", txt)
     if not stranded:
+        if errors:
+            raise SystemExit(f"DRC found {len(errors)} errors; see {rpt}")
         break
     fixed = 0
     for x1, y1, d1, x2, y2, d2 in stranded:
@@ -370,8 +368,13 @@ for attempt in range(6):
                 fixed += stitch(float(x), float(y), None, (pcbnew.F_Cu, pcbnew.B_Cu) if "PTH" in d else (pcbnew.F_Cu,))
     print("repair pass", attempt + 1, "stranded", len(stranded), "added", fixed)
     if not fixed:
-        break
+        raise SystemExit(f"DRC found {len(stranded)} unconnected items with no GND repairs; see {rpt}")
+else:
+    raise SystemExit(f"DRC repair limit reached; see {rpt}")
 
 board = pcbnew.LoadBoard(final)
 board.BuildConnectivity()
-print("tracks+vias", len(board.GetTracks()), "unconnected", board.GetConnectivity().GetUnconnectedCount(False))
+unconnected = board.GetConnectivity().GetUnconnectedCount(False)
+print("tracks+vias", len(board.GetTracks()), "unconnected", unconnected)
+if unconnected:
+    raise SystemExit(f"Connectivity still has {unconnected} unconnected items")

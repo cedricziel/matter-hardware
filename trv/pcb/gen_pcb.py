@@ -10,10 +10,12 @@ routed session, pours GND and writes the final board.
 Coordinates are in mm relative to the board centre, KiCad convention (y down).
 Component side (F.Cu) faces the batteries; device "up" is -y.
 """
+import csv
 import math
 import os
 import re
 import sys
+from collections import defaultdict
 import pcbnew
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -207,6 +209,11 @@ def build(edge_r=BOARD_R, pour=True):
         if ref.startswith("H"):
             fp.Reference().SetVisible(False)
 
+    for reference, pad_number in (("C9", "2"), ("J7", "S1")):
+        fp = next(f for f in board.GetFootprints() if f.GetReference() == reference)
+        pad = next(p for p in fp.Pads() if p.GetNumber() == pad_number)
+        pad.SetZoneConnection(pcbnew.ZONE_CONNECTION_FULL)
+
     for name in ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
                  "USB_DP_MCU", "USB_DM_MCU"):
         net(name).SetNetClass(usb_nc)
@@ -248,7 +255,7 @@ def build(edge_r=BOARD_R, pour=True):
         z.SetMinThickness(mm(0.25))
         z.SetPadConnection(pcbnew.ZONE_CONNECTION_THERMAL)
         z.SetThermalReliefGap(mm(0.3))
-        z.SetThermalReliefSpokeWidth(mm(0.5))
+        z.SetThermalReliefSpokeWidth(mm(0.3))
         z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)
         ol = z.Outline()
         ol.NewOutline()
@@ -259,6 +266,65 @@ def build(edge_r=BOARD_R, pour=True):
 
     return board
 
+
+
+def ref_sort(reference):
+    match = re.fullmatch(r"([A-Za-z]+)(\d+)", reference)
+    return (match.group(1), int(match.group(2))) if match else (reference, 0)
+
+
+def write_release_artifacts(board):
+    footprints = sorted(board.GetFootprints(), key=lambda fp: ref_sort(fp.GetReference()))
+    grouped = defaultdict(list)
+    for fp in footprints:
+        if fp.GetFPIDAsString().startswith("MountingHole_"):
+            continue
+        grouped[(fp.GetValue(), fp.GetFPIDAsString())].append(fp.GetReference())
+
+    bom_path = os.path.join(HERE, "bom.csv")
+    with open(bom_path, "w", newline="") as output:
+        writer = csv.writer(output, lineterminator="\n")
+        writer.writerow(("Qty", "Value", "Footprint", "References"))
+        for (value, footprint), references in sorted(
+                grouped.items(), key=lambda item: ref_sort(item[1][0])):
+            writer.writerow((len(references), value, footprint,
+                             " ".join(references)))
+
+    pos_path = os.path.join(HERE, "trv-pos.csv")
+    with open(pos_path, "w", newline="") as output:
+        writer = csv.writer(output, lineterminator="\n", quoting=csv.QUOTE_ALL)
+        writer.writerow(("Ref", "Val", "Package", "PosX", "PosY", "Rot", "Side"))
+        for fp in footprints:
+            if fp.IsExcludedFromPosFiles():
+                continue
+            position = fp.GetPosition()
+            side = "top" if fp.GetLayer() == pcbnew.F_Cu else "bottom"
+            writer.writerow((fp.GetReference(), fp.GetValue(), fp.GetFPIDAsString(),
+                             f"{pcbnew.ToMM(position.x):.6f}",
+                             f"{-pcbnew.ToMM(position.y):.6f}",
+                             f"{fp.GetOrientationDegrees():.6f}", side))
+
+    pins_by_net = defaultdict(list)
+    for fp in footprints:
+        for pad in fp.Pads():
+            name = pad.GetNetname()
+            if name:
+                pins_by_net[name].append(f"{fp.GetReference()}.{pad.GetNumber()}")
+    netlist_path = os.path.join(HERE, "..", "docs", "netlist.md")
+    clearance_marker = "\n## Clearance and fabrication limits\n"
+    clearance_notes = ""
+    if os.path.exists(netlist_path):
+        previous = open(netlist_path).read()
+        if clearance_marker in previous:
+            clearance_notes = clearance_marker + previous.split(clearance_marker, 1)[1]
+    with open(netlist_path, "w") as output:
+        output.write("# Netlist (generated from pcb/gen_pcb.py)\n\n")
+        output.write("There is no .kicad_sch; this table and gen_pcb.py are the schematic.\n\n")
+        output.write("| Net | Pins |\n|---|---|\n")
+        for name in sorted(pins_by_net):
+            pins = sorted(pins_by_net[name], key=lambda pin: ref_sort(pin.split(".", 1)[0]))
+            output.write(f"| {name} | {', '.join(pins)} |\n")
+        output.write(clearance_notes)
 
 def add_usb_fanouts(board):
     """Add connector-side vias where the dense USB-C pad row fans out."""
@@ -298,6 +364,7 @@ def assign_usb_netclass(board):
 
 if __name__ == "__main__":
     b = build()
+    write_release_artifacts(b)
     add_usb_fanouts(b)
     out = os.path.join(HERE, "trv_unrouted.kicad_pcb")
     pcbnew.SaveBoard(out, b)

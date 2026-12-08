@@ -7,6 +7,9 @@
 | 1 | ESP32-C6-WROOM-1-N4 | module | PCB antenna version |
 | 1 | HT7833 | SOT-89 | 3.3 V LDO, 500 mA, about 4 µA quiescent |
 | 1 | L9110S | SOP-8 | motor H-bridge |
+| 1 | HRO TYPE-C-31-M-12 | USB-C receptacle | data-only update port J7 |
+| 1 | USBLC6-2SC6 | SOT-23-6 | USB data and VBUS ESD protection |
+| 2 | 5.1 kΩ | 0805 | USB-C CC pull-downs R14 and R15 |
 | 3 | TTP223-BA6 | SOT-23-6 | capacitive touch, one per key |
 | 2 | AO3401A | SOT-23 | reverse polarity protection, display rail switch |
 | 1 | 2N7002 | SOT-23 | level shift for the display switch |
