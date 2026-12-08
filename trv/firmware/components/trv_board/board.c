@@ -28,6 +28,7 @@ static esp_err_t init_nvs(void)
 
 static void touch_cb(void *handle, void *user_data)
 {
+    (void)handle;
     trv_board_on_touch((int32_t)(intptr_t)user_data);
 }
 

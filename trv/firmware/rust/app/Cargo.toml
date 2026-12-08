@@ -31,7 +31,7 @@ required-features = ["espidf-app"]
 esp_idf_version = "v5.5.5"
 
 [[package.metadata.esp-idf-sys.extra_components]]
-component_dirs = ["../../main"]
+component_dirs = ["../../components/trv_board"]
 
 [build-dependencies]
 embuild = { version = "0.33", features = ["espidf"] }

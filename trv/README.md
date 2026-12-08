@@ -97,25 +97,27 @@ that it fits the OTA partitions. Check the list at the end before ordering parts
 
 Needs ESP-IDF v5.5.5, nightly Rust `nightly-2026-09-10` with `rust-src`, and
 `ldproxy`. The Rust application uses rs-matter for Matter and ESP-IDF through
-`esp-idf-sys`. The board and sensor drivers use the ESP-IDF C APIs.
+`esp-idf-sys`, with `rs-matter-espidf` pinned in the app manifest. The board and
+sensor drivers use the ESP-IDF C APIs. Run these commands from `trv/` after you
+install ESP-IDF and set `IDF_PATH`.
 
 ```sh
 source "$IDF_PATH/export.sh"
 rustup toolchain install nightly-2026-09-10 --component rust-src
 cargo +nightly-2026-09-10 install ldproxy --locked
-cd ../..
+cargo +nightly-2026-09-10 install espflash --locked
+cd ..
 cargo +nightly-2026-09-10 build -Zbuild-std=std,panic_abort --locked --release \
   --target riscv32imac-esp-espidf -p trv-firmware --bin trv-firmware \
   --features espidf-app
-mkdir -p trv/firmware/build
-esptool.py --chip esp32c6 elf2image --flash_mode dio --flash_size 4MB \
-  --flash_freq 80m -o trv/firmware/build/trv.bin \
-  target/riscv32imac-esp-espidf/release/trv-firmware
+cargo +nightly-2026-09-10 run -Zbuild-std=std,panic_abort --locked --release \
+  --target riscv32imac-esp-espidf -p trv-firmware --bin trv-firmware \
+  --features espidf-app
 ```
 
-Out of the box it uses the Matter test credentials (pairing code `34970112332`,
-passcode 20202021, discriminator 3840). That is fine on your own network for
-development; for anything else create a factory partition with `esp-matter-mfg-tool`.
+The app uses rs-matter's test passcode `20202021`, discriminator `3840`, and test
+device attestation credentials. Use these credentials for development only. Replace
+them with production credentials before distributing a device.
 
 **First start:** the display shows `PA` (not paired), the plunger retracts, then `In`.
 Screw the unit onto the valve and tap MODE: it runs the adaptation (`Ad`). `E2` means the
@@ -126,9 +128,9 @@ Thread network.
 0.5 K steps, MODE toggles Heat and Off (`--`), holding MODE for 8 s retracts the plunger
 and does a factory reset (`rS`). The bottom row of the display is the valve opening.
 
-**Tunables:** edit `firmware/main/board.h` for motor and board settings, including the encoder, gear ratio, stall current, stroke, and display rotation. Edit the constants at the top of `firmware/rust/app/src/lib.rs` for PI gains, setpoint limits, battery thresholds, frost protection, and sample periods.
+**Tunables:** edit `firmware/components/trv_board/board.h` for motor and board settings, including the encoder, gear ratio, stall current, stroke, and display rotation. Edit the constants at the top of `firmware/rust/app/src/lib.rs` for PI gains, setpoint limits, battery thresholds, frost protection, and sample periods.
 
-Run the host tests with `cargo test --workspace --locked`. They cover the shared control policy, motor protections, display rendering, and SHT31 decoding. The Rust firmware library also cross-compiles with `cargo build --locked -p trv-firmware --target riscv32imac-unknown-none-elf --release`.
+Run the host tests with `cargo test --workspace --locked`. They cover the shared control policy, motor protections, display rendering, and SHT31 decoding.
 
 ## Check these before spending money
 
