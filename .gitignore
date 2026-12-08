@@ -1,0 +1,19 @@
+# ESP-IDF
+trv/firmware/build/
+trv/firmware/sdkconfig
+trv/firmware/sdkconfig.old
+trv/firmware/managed_components/
+trv/firmware/dependencies.lock
+# KiCad
+*.kicad_prl
+*-backups/
+fp-info-cache
+_autosave-*
+*.bak
+trv/pcb/trv_unrouted.*
+trv/pcb/trv.dsn
+trv/pcb/trv.ses
+trv/pcb/freerouting*.jar
+# Python / OS
+__pycache__/
+.DS_Store
