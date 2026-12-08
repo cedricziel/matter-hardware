@@ -107,17 +107,18 @@ sht_y        = -21.0;
 sht_depth    = 11.0;
 
 // ---- USB-C service port (HRO TYPE-C-31-M-12, right-angle, faces +X) ---------------
-usb_board_y  = -0.5;    // provisional PCB coordinate; board is flipped about X in assembly
+usb_board_y  = -0.5;    // KiCad PCB coordinate; board is flipped about X in assembly
 usb_y        = -usb_board_y;
-usb_face_x   = 28.95;  // provisional mating plane from the current PCB placement
+usb_face_x   = 28.98;   // mating plane in assembly coordinates
+usb_face_z   = 78.72;   // mating-face center in assembly coordinates
 usb_face_w   = 8.34;    // HRO mating face width
 usb_body_w   = 8.94;    // HRO shell/body width along the tangent
 usb_face_h   = 2.56;    // HRO mating face height
-usb_body_d   = 7.9;     // STEP envelope from the mating face toward the PCB edge
-usb_body_h   = 3.21;    // HRO body height below the component-side PCB plane
-usb_z        = z_pcb - usb_body_h/2;
+usb_body_d   = 7.35;    // HRO body depth from mating face toward the PCB edge
+usb_body_h   = 3.26;    // HRO body height below the component-side PCB plane
+usb_z        = usb_face_z;
 usb_open_w   = 10.0;    // clears the 8.94 mm body width at the shell wall
-usb_open_h   = 4.0;     // clears the 3.21 mm body height vertically
+usb_open_h   = 4.0;     // clears the 3.26 mm body height vertically
 usb_outer_x  = sqrt((od/2)*(od/2) - usb_y*usb_y);
 usb_plug_nose_w = 8.3;
 usb_plug_nose_h = 2.4;

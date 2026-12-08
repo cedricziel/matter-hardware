@@ -98,9 +98,10 @@ OTA slot. Check the list at the end before ordering parts.
    front) past the detent. The lugs are symmetric, so only one of the three entry
    positions aligns the opening with the connector. Leave about 20 mm of straight
    clearance outside the shell for the plug and cable strain relief. The connector
-   clears the original chassis, so no chassis pocket is needed. Use the connector
-   for data and firmware service. Keep the batteries installed or otherwise power
-   the board while flashing.
+   clears the original chassis, so no chassis pocket is needed. The USB-C port is
+   the native USB data port. Its VBUS pin only feeds the ESD protector. It does not
+   power the device or charge the batteries. Keep the batteries installed or power
+   the board through J2 while flashing.
 
 ## Firmware
 
@@ -111,7 +112,7 @@ rustup target add riscv32imac-unknown-none-elf
 cd firmware
 idf.py set-target esp32c6
 idf.py build
-idf.py -p /dev/ttyUSB0 flash monitor     # via J2; hold IO9 low while resetting if auto-reset is not wired
+idf.py -p /dev/ttyACM0 flash monitor     # native USB-C; replace with your host's port name
 ```
 
 Out of the box it uses the Matter test credentials (pairing code `34970112332`,
