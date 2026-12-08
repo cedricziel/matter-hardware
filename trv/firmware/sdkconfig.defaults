@@ -2,6 +2,9 @@
 CONFIG_IDF_TARGET="esp32c6"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
+# The image is constrained by the OTA partition, so optimize C/C++ components for size.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
 # BLE is only used for commissioning
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
