@@ -8,10 +8,10 @@ DIY Matter devices: printed parts, PCBs, and firmware.
 
 ## Firmware architecture
 
-The Rust application in `trv/firmware/rust/app` owns the control task, local UI,
-event loop, regulator, and valve implementation. The C++ application provides
-the Matter and FreeRTOS boundary. The device-independent `firmware-base` crate in
-`crates/firmware-base` contains battery conversions and the PI controller.
+The Rust application in `trv/firmware/rust/app` uses rs-matter for Matter and
+owns the control task, local UI, regulator, and valve implementation. C code
+provides ESP-IDF hardware adapters. The device-independent `firmware-base` crate
+in `crates/firmware-base` contains battery conversions and the PI controller.
 
 Run the workspace tests with:
 

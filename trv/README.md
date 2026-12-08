@@ -6,9 +6,8 @@ Size: 62 mm diameter, 98 mm from the valve seat.
 
 **Status: no hardware has been built, printed, flashed, or tested.** The PCB passes
 KiCad DRC with no electrical errors or unconnected nets, and the STLs render as closed
-solids. The Rust workspace tests pass, and the ESP-IDF 5.5.5 build produces an ESP32-C6
-firmware image. The binary uses 1,657,296 bytes and leaves 308,784 bytes free in each
-OTA slot. Check the list at the end before ordering parts.
+solids. The Rust workspace tests pass. CI builds the ESP32-C6 firmware image and checks
+that it fits the OTA partitions. Check the list at the end before ordering parts.
 
 ![PCB](docs/pcb.png)
 ![Printed parts](docs/printed-parts.png)
@@ -96,14 +95,22 @@ OTA slot. Check the list at the end before ordering parts.
 
 ## Firmware
 
-Needs Rust with the `riscv32imac-unknown-none-elf` target, ESP-IDF v5.5.x, and esp-matter `release/v1.5` set up as in the esp-matter docs. The firmware app and shared control logic are Rust. C++ provides the ESP-Matter and FreeRTOS boundary.
+Needs ESP-IDF v5.5.5, nightly Rust `nightly-2026-09-10` with `rust-src`, and
+`ldproxy`. The Rust application uses rs-matter for Matter and ESP-IDF through
+`esp-idf-sys`. The board and sensor drivers use the ESP-IDF C APIs.
 
 ```sh
-rustup target add riscv32imac-unknown-none-elf
-cd firmware
-idf.py set-target esp32c6
-idf.py build
-idf.py -p /dev/ttyUSB0 flash monitor     # via J2; hold IO9 low while resetting if auto-reset is not wired
+source "$IDF_PATH/export.sh"
+rustup toolchain install nightly-2026-09-10 --component rust-src
+cargo +nightly-2026-09-10 install ldproxy --locked
+cd ../..
+cargo +nightly-2026-09-10 build -Zbuild-std=std,panic_abort --locked --release \
+  --target riscv32imac-esp-espidf -p trv-firmware --bin trv-firmware \
+  --features espidf-app
+mkdir -p trv/firmware/build
+esptool.py --chip esp32c6 elf2image --flash_mode dio --flash_size 4MB \
+  --flash_freq 80m -o trv/firmware/build/trv.bin \
+  target/riscv32imac-esp-espidf/release/trv-firmware
 ```
 
 Out of the box it uses the Matter test credentials (pairing code `34970112332`,
