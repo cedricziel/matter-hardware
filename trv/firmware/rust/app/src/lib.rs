@@ -46,4 +46,3 @@ pub extern "C" fn trv_setpoint_max() -> i16 {
 pub extern "C" fn trv_setpoint_default() -> i16 {
     DEFAULT_SETPOINT
 }
-

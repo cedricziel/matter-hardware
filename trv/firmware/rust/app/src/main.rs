@@ -51,8 +51,9 @@ fn main() -> Result<(), anyhow::Error> {
 #[cfg(any(esp32c6, esp32h2, esp32s31))]
 mod example {
     use core::pin::pin;
-
-    use alloc::sync::Arc;
+    use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     use rs_matter_espidf::matter::utils::timers::Timer;
 
@@ -60,7 +61,8 @@ mod example {
     use rs_matter_espidf::init_async_io;
     use rs_matter_espidf::matter::crypto::{default_crypto, Crypto};
     use rs_matter_espidf::matter::dm::clusters::app::thermostat::{
-        self, ControlSequenceOfOperationEnum, RelayStateBitmap, SystemModeEnum, ThermostatHooks,
+        self, ControlSequenceOfOperationEnum, OutOfBandMessage, RelayStateBitmap, SystemModeEnum,
+        ThermostatHooks,
     };
     use rs_matter_espidf::matter::dm::clusters::basic_info::BasicInfoConfig;
     use rs_matter_espidf::matter::dm::clusters::decl::thermostat as thermostat_cluster;
@@ -78,10 +80,9 @@ mod example {
     use rs_matter_espidf::matter::persist::VENDOR_KEYS_START;
     use rs_matter_espidf::matter::stack::wireless::BTP_BUMP_SIZE;
     use rs_matter_espidf::matter::stack::MatterStack;
-    use rs_matter_espidf::matter::utils::cell::RefCell;
     use rs_matter_espidf::matter::utils::futures::{select, Coalesce, Either};
     use rs_matter_espidf::matter::utils::init::InitMaybeUninit;
-    use rs_matter_espidf::matter::utils::sync::blocking::Mutex;
+    use rs_matter_espidf::matter::utils::sync::MaybeSend;
     use rs_matter_espidf::matter::{clusters, devices, with};
     use rs_matter_espidf::persist::EspKvBlobStore;
     use rs_matter_espidf::sw_diag::EspSwDiag;
@@ -95,12 +96,29 @@ mod example {
     use esp_idf_svc::io::vfs::MountedEventfs;
     use esp_idf_svc::nvs::EspDefaultNvsPartition;
     use esp_idf_svc::sys::esp_restart;
+    use firmware_base::{battery_level, battery_percent, Regulator};
+    use futures::future::Either as FuturesEither;
+    use trv_firmware::control::{self, MODE_HEAT, MODE_OFF};
+    use trv_firmware::{
+        BATTERY_CRIT_MV, BATTERY_EMPTY_MV, BATTERY_FULL_MV, BATTERY_WARN_MV, DEFAULT_SETPOINT,
+        SAMPLE_PERIOD_S,
+    };
 
     use log::{error, info, warn};
 
     use static_cell::StaticCell;
 
-    extern crate alloc;
+    use std::sync::OnceLock;
+
+    static TOUCH_EVENTS: OnceLock<Mutex<Option<SyncSender<i32>>>> = OnceLock::new();
+    const EV_TOUCH_MINUS: i32 = 0;
+    const EV_TOUCH_PLUS: i32 = 1;
+    const EV_TOUCH_MODE: i32 = 2;
+    const EV_FACTORY_RESET: i32 = 3;
+    const EV_IDENTIFY: i32 = 4;
+    const EV_SET_SETPOINT: i32 = 5;
+    const EV_SET_MODE: i32 = 6;
+    const EVENT_CHANNEL_DEPTH: usize = 16;
 
     const STACK_SIZE: usize = 12 * 1024;
     const BUMP_SIZE: usize = 16000 + BTP_BUMP_SIZE;
@@ -128,6 +146,15 @@ mod example {
     pub fn main() -> Result<(), anyhow::Error> {
         esp_idf_svc::log::init_from_env();
 
+        let (touch_tx, touch_rx) = mpsc::sync_channel(EVENT_CHANNEL_DEPTH);
+        TOUCH_EVENTS
+            .set(Mutex::new(Some(touch_tx)))
+            .map_err(|_| anyhow::anyhow!("touch event callback initialized twice"))?;
+        let board_result = unsafe { trv_board_init() };
+        if board_result != 0 {
+            anyhow::bail!("board initialization failed: {board_result}");
+        }
+
         info!("Starting...");
 
         ThreadSpawnConfiguration::set(&ThreadSpawnConfiguration {
@@ -140,7 +167,7 @@ mod example {
         // Also allocate a very large stack (for now) as `rs-matter` futures do occupy quite some space
         let thread = std::thread::Builder::new()
             .stack_size(STACK_SIZE)
-            .spawn(run)
+            .spawn(move || run(touch_rx))
             .unwrap();
 
         thread.join().unwrap()
@@ -148,9 +175,9 @@ mod example {
 
     #[inline(never)]
     #[cold]
-    fn run() -> Result<(), anyhow::Error> {
+    fn run(touch_rx: Receiver<i32>) -> Result<(), anyhow::Error> {
         // `pin!` keeps the future in this frame: passed by value, `block_on` would copy it into its own
-        let result = block_on(pin!(matter()));
+        let result = block_on(pin!(matter(touch_rx)));
 
         if let Err(e) = &result {
             error!("Matter aborted execution with error: {e:?}");
@@ -159,7 +186,7 @@ mod example {
         result
     }
 
-    async fn matter() -> Result<(), anyhow::Error> {
+    async fn matter(touch_rx: Receiver<i32>) -> Result<(), anyhow::Error> {
         enable_light_sleep();
 
         // Initialize the Matter stack (can be done only once),
@@ -188,9 +215,15 @@ mod example {
 
         let mut weak_rand = crypto.weak_rand()?;
 
-        // The radiator valve: a heating-only Thermostat. The handler owns and persists the
-        // setpoints and the mode; the logic below is the (simulated) valve itself.
-        let valve = RadiatorValve::new();
+        let state = Arc::new(Mutex::new(TrvSnapshot::default()));
+        let (control_tx, control_rx) = mpsc::channel();
+        let (updates_tx, updates_rx) = async_channel::unbounded();
+        let (reset_tx, reset_rx) = async_channel::bounded(1);
+        let valve = RadiatorValve {
+            state: Arc::clone(&state),
+            control_events: control_tx,
+            updates: updates_rx,
+        };
         let thermostat = thermostat::ThermostatHandler::new(
             Dataver::new_rand(&mut weak_rand),
             VALVE_ENDPOINT_ID,
@@ -235,6 +268,20 @@ mod example {
         let mut store = EspKvBlobStore::new_default(nvs.clone())?;
         stack.startup(&crypto, &mut store).await?;
 
+        std::thread::Builder::new()
+            .name("trv-control".into())
+            .stack_size(8192)
+            .spawn(move || {
+                control_loop(
+                    touch_rx,
+                    control_rx,
+                    state,
+                    updates_tx,
+                    reset_tx,
+                    !stack.matter().has_fabrics(),
+                )
+            })?;
+
         if stack.matter().has_fabrics() {
             info!(
                 "To reset, press and hold the BOOT button (GPIO9) for {RESET_SECS} or more seconds"
@@ -268,18 +315,20 @@ mod example {
                 Pull::Up
             )?));
 
-            select(&mut matter, &mut wait_reset).coalesce().await?;
+            let mut local_reset =
+                pin!(async move { reset_rx.recv().await.map_err(anyhow::Error::from) });
+            match futures::future::select(&mut matter, &mut local_reset).await {
+                FuturesEither::Left((result, _)) => result?,
+                FuturesEither::Right((result, _)) => {
+                    result?;
+                    stack.reset(&crypto, (NODE, &handler), store).await?;
+                    warn!("Rebooting after local factory reset");
+                    unsafe { esp_restart() }
+                }
+            }
         }
 
-        // If we get here, with no errors, this means the user is willing to reset the storage
-        // by holding the BOOT button RESET_SECS or more seconds
-        warn!("Resetting storage");
-
-        stack.reset(&crypto, (NODE, &handler), store).await?;
-
-        warn!("Rebooting...");
-
-        unsafe { esp_restart() }
+        Ok(())
     }
 
     /// Let the chip light-sleep whenever nothing holds it awake, if the build allows it (see the
@@ -357,40 +406,41 @@ mod example {
     /// the hidden Matter system clusters, so we pick ID=1
     const VALVE_ENDPOINT_ID: u16 = 1;
 
-    /// The simulated radiator valve: the thermostat logic behind the Thermostat cluster handler.
-    ///
-    /// A real one would read its temperature sensor and drive the valve motor from `apply`; this
-    /// one keeps a fixed room temperature and just remembers what the handler asked for.
-    struct RadiatorValve {
-        state: Mutex<RefCell<ValveState>>,
+    #[derive(Clone, Copy)]
+    struct TrvSnapshot {
+        mode: SystemModeEnum,
+        setpoint: i16,
+        temperature_centi_c: Option<i16>,
+        running: bool,
+        battery_mv: i32,
+        battery_critical: bool,
     }
 
-    struct ValveState {
-        system_mode: SystemModeEnum,
-        heating_setpoint: i16,
-        local_temperature: i16,
-    }
-
-    impl RadiatorValve {
-        const fn new() -> Self {
+    impl Default for TrvSnapshot {
+        fn default() -> Self {
             Self {
-                state: Mutex::new(RefCell::new(ValveState {
-                    system_mode: SystemModeEnum::Off,
-                    heating_setpoint: Self::OCCUPIED_HEATING_SETPOINT,
-                    local_temperature: 1950,
-                })),
+                mode: SystemModeEnum::Heat,
+                setpoint: DEFAULT_SETPOINT,
+                temperature_centi_c: None,
+                running: false,
+                battery_mv: 0,
+                battery_critical: false,
             }
         }
+    }
 
-        /// Whether the valve is open: heating, and the room below the setpoint.
-        fn heating(&self) -> bool {
-            self.state.lock(|state| {
-                let state = state.borrow();
+    #[derive(Clone, Copy)]
+    enum ControlEvent {
+        Touch(i32),
+        RemoteChange,
+        Identify,
+        FactoryReset,
+    }
 
-                state.system_mode == SystemModeEnum::Heat
-                    && state.local_temperature < state.heating_setpoint
-            })
-        }
+    struct RadiatorValve {
+        state: Arc<Mutex<TrvSnapshot>>,
+        control_events: mpsc::Sender<ControlEvent>,
+        updates: async_channel::Receiver<OutOfBandMessage>,
     }
 
     impl ThermostatHooks for RadiatorValve {
@@ -411,18 +461,22 @@ mod example {
             .with_cmds(with!(thermostat_cluster::CommandId::SetpointRaiseLower))
             .with_events(with!());
 
+        const ABS_MIN_HEAT_SETPOINT: i16 = 500;
+        const ABS_MAX_HEAT_SETPOINT: i16 = 3000;
+        const MIN_HEAT_SETPOINT_LIMIT: i16 = 500;
+        const MAX_HEAT_SETPOINT_LIMIT: i16 = 3000;
+
         const CONTROL_SEQUENCE_OF_OPERATION: ControlSequenceOfOperationEnum =
             ControlSequenceOfOperationEnum::HeatingOnly;
 
-        /// 20.00 °C to begin with.
-        const OCCUPIED_HEATING_SETPOINT: i16 = 2000;
+        const OCCUPIED_HEATING_SETPOINT: i16 = DEFAULT_SETPOINT;
 
         fn local_temperature(&self) -> Option<i16> {
-            Some(self.state.lock(|state| state.borrow().local_temperature))
+            self.state.lock().unwrap().temperature_centi_c
         }
 
         fn running_state(&self) -> RelayStateBitmap {
-            if self.heating() {
+            if self.state.lock().unwrap().running {
                 RelayStateBitmap::HEAT
             } else {
                 RelayStateBitmap::empty()
@@ -437,20 +491,37 @@ mod example {
             heating_setpoint: i16,
             _cooling_setpoint: i16,
         ) {
-            self.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
-                state.system_mode = system_mode;
-                state.heating_setpoint = heating_setpoint;
-            });
+            {
+                let mut state = self.state.lock().unwrap();
+                state.mode = system_mode;
+                state.setpoint = heating_setpoint;
+            }
+            let _ = self.control_events.send(ControlEvent::RemoteChange);
 
             info!(
                 "Valve: mode {:?}, setpoint {}.{:02} C, {}",
                 system_mode,
                 heating_setpoint / 100,
                 (heating_setpoint % 100).abs(),
-                if self.heating() { "open" } else { "closed" }
+                if self.state.lock().unwrap().running {
+                    "open"
+                } else {
+                    "closed"
+                }
             );
+        }
+
+        fn run<F: Fn(OutOfBandMessage) + MaybeSend>(
+            &self,
+            notify: F,
+        ) -> impl core::future::Future<Output = ()> + MaybeSend {
+            let updates = self.updates.clone();
+            async move {
+                while let Ok(update) = updates.recv().await {
+                    notify(update);
+                }
+                core::future::pending::<()>().await;
+            }
         }
     }
 

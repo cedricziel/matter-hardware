@@ -34,5 +34,5 @@ esp_idf_version = "v5.5.5"
 component_dirs = ["../../main"]
 
 [build-dependencies]
-embuild = "0.33"
+embuild = { version = "0.33", features = ["espidf"] }
 
