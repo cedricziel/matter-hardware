@@ -1,0 +1,57 @@
+name: Firmware
+
+on:
+  push:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "trv/firmware/**"
+      - ".github/workflows/firmware.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "trv/firmware/**"
+      - ".github/workflows/firmware.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: riscv32imac-unknown-none-elf
+      - run: cargo --locked fmt --all -- --check
+      - run: cargo test --workspace --locked
+      - run: cargo --locked check --release --target riscv32imac-unknown-none-elf -p trv-firmware
+
+  esp-idf:
+    runs-on: ubuntu-latest
+    env:
+      IDF_TARGET: esp32c6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/local/share/powershell /usr/share/dotnet /opt/ghc
+          df -h /
+      - name: Build firmware in ESP-Matter image
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/project" \
+            --workdir /project \
+            --env IDF_TARGET=esp32c6 \
+            --entrypoint /bin/bash \
+            espressif/esp-matter:release-v1.5_idf_v5.5.5 \
+            -euc 'set -o pipefail
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+              source "$HOME/.cargo/env"
+              rustup target add riscv32imac-unknown-none-elf
+              /opt/esp/entrypoint.sh idf.py -C /project/trv/firmware build'
