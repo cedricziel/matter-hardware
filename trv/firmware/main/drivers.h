@@ -12,7 +12,6 @@ extern "C" {
 esp_err_t adc_init(void);
 int adc_read_mv(int channel, int samples);
 int battery_read_mv(void);
-int battery_percent(int mv);
 
 // ---- SHT31 ----
 esp_err_t sht31_init(void);

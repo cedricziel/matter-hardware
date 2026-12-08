@@ -40,24 +40,6 @@
 #define TRV_MOVE_TIMEOUT_MS    45000
 
 // ---- control ------------------------------------------------------------------
-#define TRV_SAMPLE_PERIOD_S    60
-#define TRV_SETPOINT_MIN       500       // 0.01 degC
-#define TRV_SETPOINT_MAX       3000
-#define TRV_SETPOINT_DEFAULT   2000
-#define TRV_KP                 40.0f     // % valve per K
-#define TRV_KI                 0.010f    // % valve per K per second
-#define TRV_MIN_MOVE_PCT       8         // ignore smaller corrections to save battery
-#define TRV_FROST_C            6.0f
-#define TRV_EXERCISE_PERIOD_S  (7 * 24 * 3600)
-#define TRV_LOWBAT_VALVE_PCT   30        // park here when the battery is critical
-
-// ---- battery (3 x AA alkaline) -------------------------------------------------------
-#define TRV_BAT_FULL_MV        4650
-#define TRV_BAT_EMPTY_MV       3300
-#define TRV_BAT_WARN_MV        3600
-#define TRV_BAT_CRIT_MV        3400
-
 // ---- display ---------------------------------------------------------------------
 #define TRV_DISP_ROTATION      0         // 0..3 quarter turns, depends on how the module is mounted
 #define TRV_DISP_INTENSITY     2         // 0..15
-#define TRV_DISP_TIMEOUT_MS    6000

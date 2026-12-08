@@ -1,0 +1,10 @@
+[package]
+name = "trv-firmware"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+firmware-base = { path = "../../../../crates/firmware-base" }
+
+[lib]
+crate-type = ["staticlib"]

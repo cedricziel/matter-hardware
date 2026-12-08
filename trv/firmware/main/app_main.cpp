@@ -33,6 +33,7 @@
 
 #include "board.h"
 #include "drivers.h"
+#include "trv_rust.h"
 
 static const char *TAG = "trv";
 
@@ -54,7 +55,7 @@ enum event_type_t : uint8_t {
     EV_TOUCH_MINUS, EV_TOUCH_PLUS, EV_TOUCH_MODE, EV_FACTORY_RESET,
     EV_SET_SETPOINT, EV_SET_MODE, EV_IDENTIFY,
 };
-struct event_t {
+struct trv_event_t {
     event_type_t type;
     int32_t value;
 };
@@ -62,18 +63,12 @@ struct event_t {
 static QueueHandle_t s_queue;
 static uint16_t s_thermostat_ep, s_power_ep;
 
-// state owned by the control task
-static int16_t s_setpoint = TRV_SETPOINT_DEFAULT;   // 0.01 degC
-static uint8_t s_mode = kSystemModeHeat;
-static float s_temp_c = NAN;
-static float s_integral;
 static int s_bat_mv;
 static bool s_bat_critical;
-static bool s_valve_error;
 
 static void post(event_type_t type, int32_t value = 0)
 {
-    event_t ev = { type, value };
+    trv_event_t ev = { type, value };
     xQueueSend(s_queue, &ev, 0);
 }
 
@@ -82,20 +77,14 @@ static void post(event_type_t type, int32_t value = 0)
 // ----------------------------------------------------------------------------
 static void set_attr(uint16_t ep, uint32_t cluster, uint32_t attr, esp_matter_attr_val_t val)
 {
-    if (lock::chip_stack_lock(portMAX_DELAY) == lock::SUCCESS) {
-        attribute::update(ep, cluster, attr, &val);
-        lock::chip_stack_unlock();
-    }
+    lock::ScopedChipStackLock stack_lock(portMAX_DELAY);
+    attribute::update(ep, cluster, attr, &val);
 }
 
 static bool get_attr(uint16_t ep, uint32_t cluster, uint32_t attr, esp_matter_attr_val_t *val)
 {
-    bool ok = false;
-    if (lock::chip_stack_lock(portMAX_DELAY) == lock::SUCCESS) {
-        ok = attribute::get_val(ep, cluster, attr, val) == ESP_OK;
-        lock::chip_stack_unlock();
-    }
-    return ok;
+    lock::ScopedChipStackLock stack_lock(portMAX_DELAY);
+    return attribute::get_val(ep, cluster, attr, val) == ESP_OK;
 }
 
 static esp_err_t app_attribute_update_cb(attribute::callback_type_t type, uint16_t endpoint_id, uint32_t cluster_id,
@@ -148,7 +137,7 @@ static void create_data_model()
     // ---- thermostat, heating only ----
     endpoint::thermostat::config_t th;
     th.thermostat.feature_flags = cluster::thermostat::feature::heating::get_id();
-    th.thermostat.features.heating.occupied_heating_setpoint = TRV_SETPOINT_DEFAULT;
+    th.thermostat.features.heating.occupied_heating_setpoint = trv_setpoint_default();
     th.thermostat.control_sequence_of_operation = kControlSequenceHeatingOnly;
     th.thermostat.system_mode = kSystemModeHeat;
     endpoint_t *th_ep = endpoint::thermostat::create(node, &th, ENDPOINT_FLAG_NONE, NULL);
@@ -156,10 +145,10 @@ static void create_data_model()
     s_thermostat_ep = endpoint::get_id(th_ep);
 
     cluster_t *thc = cluster::get(th_ep, Thermostat::Id);
-    cluster::thermostat::attribute::create_abs_min_heat_setpoint_limit(thc, TRV_SETPOINT_MIN);
-    cluster::thermostat::attribute::create_abs_max_heat_setpoint_limit(thc, TRV_SETPOINT_MAX);
-    cluster::thermostat::attribute::create_min_heat_setpoint_limit(thc, TRV_SETPOINT_MIN);
-    cluster::thermostat::attribute::create_max_heat_setpoint_limit(thc, TRV_SETPOINT_MAX);
+    cluster::thermostat::attribute::create_abs_min_heat_setpoint_limit(thc, trv_setpoint_min());
+    cluster::thermostat::attribute::create_abs_max_heat_setpoint_limit(thc, trv_setpoint_max());
+    cluster::thermostat::attribute::create_min_heat_setpoint_limit(thc, trv_setpoint_min());
+    cluster::thermostat::attribute::create_max_heat_setpoint_limit(thc, trv_setpoint_max());
     cluster::thermostat::attribute::create_pi_heating_demand(thc, 0);
     cluster::thermostat::attribute::create_local_temperature_calibration(thc, 0);
     cluster::thermostat::attribute::create_thermostat_running_state(thc, 0);
@@ -190,29 +179,6 @@ static void create_data_model()
 // ----------------------------------------------------------------------------
 // Local UI
 // ----------------------------------------------------------------------------
-static int64_t s_display_until_us;
-
-static void show_setpoint()
-{
-    display_on();
-    int bar = valve_get_open() < 0 ? 0 : (valve_get_open() * 8 + 50) / 100;
-    if (!valve_is_homed()) {
-        display_text(s_valve_error ? "E2" : "In", 0);   // adaptation failed / waiting to be installed
-    } else if (s_mode == kSystemModeOff) {
-        display_text("--", bar);
-    } else {
-        display_number(s_setpoint / 100, (s_setpoint % 100) >= 50, bar);
-    }
-    s_display_until_us = esp_timer_get_time() + TRV_DISP_TIMEOUT_MS * 1000LL;
-}
-
-static void show_text(const char *txt, int ms)
-{
-    display_on();
-    display_text(txt, 0);
-    s_display_until_us = esp_timer_get_time() + ms * 1000LL;
-}
-
 static void touch_cb(void *handle, void *usr)
 {
     post((event_type_t)(intptr_t)usr);
@@ -246,221 +212,87 @@ static void touch_init()
     }
 }
 
-// ----------------------------------------------------------------------------
-// Regulation
-// ----------------------------------------------------------------------------
-static void publish_battery()
+// Matter and platform calls used by the Rust control task.
+extern "C" bool trv_platform_restore_state(int16_t *setpoint, uint8_t *mode)
+{
+    esp_matter_attr_val_t v = esp_matter_int16(trv_setpoint_default());
+    bool ok = get_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::OccupiedHeatingSetpoint::Id, &v);
+    *setpoint = ok ? v.val.i16 : trv_setpoint_default();
+    v = esp_matter_enum8(kSystemModeHeat);
+    ok = get_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::SystemMode::Id, &v);
+    *mode = ok ? v.val.u8 : kSystemModeHeat;
+    return true;
+}
+
+extern "C" int trv_platform_wait_event(uint32_t timeout_ms, int32_t *value)
+{
+    trv_event_t ev;
+    if (xQueueReceive(s_queue, &ev, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) return -1;
+    *value = ev.value;
+    return ev.type;
+}
+
+extern "C" int64_t trv_platform_now_us(void) { return esp_timer_get_time(); }
+extern "C" void trv_platform_publish_battery(void)
 {
     s_bat_mv = battery_read_mv();
-    int pct = battery_percent(s_bat_mv);
-    uint8_t level = s_bat_mv < TRV_BAT_CRIT_MV ? 2 : s_bat_mv < TRV_BAT_WARN_MV ? 1 : 0;
+    int pct = trv_battery_percent(s_bat_mv);
+    uint8_t level = trv_battery_level(s_bat_mv);
     s_bat_critical = level == 2;
     set_attr(s_power_ep, PowerSource::Id, PowerSource::Attributes::BatVoltage::Id,
              esp_matter_nullable_uint32(nullable<uint32_t>((uint32_t)s_bat_mv)));
     set_attr(s_power_ep, PowerSource::Id, PowerSource::Attributes::BatPercentRemaining::Id,
-             esp_matter_nullable_uint8(nullable<uint8_t>((uint8_t)(pct * 2))));       // half-percent units
+             esp_matter_nullable_uint8(nullable<uint8_t>((uint8_t)(pct * 2))));
     set_attr(s_power_ep, PowerSource::Id, PowerSource::Attributes::BatChargeLevel::Id, esp_matter_enum8(level));
     set_attr(s_power_ep, PowerSource::Id, PowerSource::Attributes::BatReplacementNeeded::Id,
              esp_matter_bool(level == 2));
 }
-
-static void sample_temperature()
+extern "C" bool trv_platform_battery_critical(void) { return s_bat_critical; }
+extern "C" float trv_platform_sample_temperature(void)
 {
     float t;
     if (sht31_read(&t, NULL) != ESP_OK) {
         ESP_LOGW(TAG, "SHT31 read failed");
-        s_temp_c = NAN;
         set_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::LocalTemperature::Id,
                  esp_matter_nullable_int16(nullable<int16_t>()));
-        return;
+        return NAN;
     }
-    // LocalTemperatureCalibration is in 0.1 K steps: use it to offset the heat of the radiator
     esp_matter_attr_val_t cal = esp_matter_int8(0);
-    if (get_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::LocalTemperatureCalibration::Id, &cal)) {
+    if (get_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::LocalTemperatureCalibration::Id, &cal))
         t += cal.val.i8 / 10.0f;
-    }
-    s_temp_c = t;
     set_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::LocalTemperature::Id,
              esp_matter_nullable_int16(nullable<int16_t>((int16_t)lroundf(t * 100))));
+    return t;
 }
-
-// PI regulator -> valve opening in percent. Called once per sample period.
-static void regulate(bool force)
+extern "C" void trv_platform_publish_demand(int open)
 {
-    int target;
-    if (s_bat_critical) {
-        target = TRV_LOWBAT_VALVE_PCT;           // park and stop spending energy on the motor
-    } else if (std::isnan(s_temp_c)) {
-        target = valve_get_open() < 0 ? 50 : valve_get_open();    // no sensor: hold
-    } else if (s_mode == kSystemModeOff) {
-        s_integral = 0;
-        target = s_temp_c < TRV_FROST_C ? 50 : 0;                 // frost protection
-    } else {
-        float err = s_setpoint / 100.0f - s_temp_c;
-        float p = TRV_KP * err;
-        // integrate only while the output is not saturated (anti-windup)
-        if ((p + s_integral < 100 || err < 0) && (p + s_integral > 0 || err > 0)) {
-            s_integral += TRV_KI * err * TRV_SAMPLE_PERIOD_S;
-        }
-        s_integral = s_integral < 0 ? 0 : s_integral > 60 ? 60 : s_integral;
-        float out = p + s_integral;
-        target = out < 0 ? 0 : out > 100 ? 100 : (int)lroundf(out);
-    }
-
-    int cur = valve_get_open();
-    bool worth_it = cur < 0 || abs(target - cur) >= TRV_MIN_MOVE_PCT ||
-                    (target != cur && (target == 0 || target == 100));
-    if (valve_is_homed() && (force || worth_it) && target != cur) {
-        valve_result_t r = valve_set_open(target);
-        if (r != VALVE_OK) {
-            ESP_LOGW(TAG, "valve move failed (%d)", r);
-        }
-    }
-    int open = valve_get_open() < 0 ? 0 : valve_get_open();
     set_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::PIHeatingDemand::Id,
              esp_matter_uint8((uint8_t)open));
     set_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::ThermostatRunningState::Id,
-             esp_matter_bitmap16(open > 0 ? 0x0001 : 0x0000));                        // bit 0 = Heat
-    ESP_LOGI(TAG, "T=%.2f C set=%.2f C mode=%u valve=%d%% bat=%d mV", s_temp_c, s_setpoint / 100.0f, s_mode, open,
-             s_bat_mv);
+             esp_matter_bitmap16(open > 0 ? 1 : 0));
 }
-
-static void adapt_valve()
+extern "C" void trv_platform_set_setpoint(int16_t setpoint)
 {
-    show_text("Ad", 60000);
-    valve_result_t r = valve_adapt();
-    s_valve_error = r != VALVE_OK;
-    if (s_valve_error) {
-        ESP_LOGE(TAG, "valve adaptation failed (%d): is the TRV mounted on the valve?", r);
-    }
-    show_setpoint();
+    set_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::OccupiedHeatingSetpoint::Id,
+             esp_matter_int16(setpoint));
 }
-
-static void apply_setpoint(int32_t sp, bool report)
+extern "C" void trv_platform_set_mode(uint8_t mode)
 {
-    sp = sp < TRV_SETPOINT_MIN ? TRV_SETPOINT_MIN : sp > TRV_SETPOINT_MAX ? TRV_SETPOINT_MAX : sp;
-    if (sp == s_setpoint) {
-        return;
-    }
-    s_setpoint = (int16_t)sp;
-    if (report) {
-        set_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::OccupiedHeatingSetpoint::Id,
-                 esp_matter_int16(s_setpoint));
-    }
+    set_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::SystemMode::Id, esp_matter_enum8(mode));
 }
-
-static void control_task(void *arg)
+extern "C" int trv_platform_fabric_count(void)
 {
-    // restore what the data model persisted
-    esp_matter_attr_val_t v = esp_matter_int16(TRV_SETPOINT_DEFAULT);
-    if (get_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::OccupiedHeatingSetpoint::Id, &v)) {
-        s_setpoint = v.val.i16;
-    }
-    v = esp_matter_enum8(kSystemModeHeat);
-    if (get_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::SystemMode::Id, &v)) {
-        s_mode = v.val.u8;
-    }
-
-    publish_battery();
-    sample_temperature();
-    if (chip::Server::GetInstance().GetFabricTable().FabricCount() == 0) {
-        show_text("PA", 4000);                   // not commissioned yet: pairing mode
-        vTaskDelay(pdMS_TO_TICKS(4000));
-    }
-    // The first MODE tap after power-up starts the adaptation run, so the unit can be
-    // screwed onto the valve with the plunger still retracted.
-    valve_retract();
-    show_text("In", 30000);                      // "install": mount, then tap MODE
-
-    int64_t next_sample = esp_timer_get_time() + TRV_SAMPLE_PERIOD_S * 1000000LL;
-    int64_t next_exercise = esp_timer_get_time() + TRV_EXERCISE_PERIOD_S * 1000000LL;
-    int64_t last_step = 0;
-    int samples = 0;
-
-    while (true) {
-        int64_t now = esp_timer_get_time();
-        int64_t wake = next_sample;
-        if (display_is_on() && s_display_until_us < wake) {
-            wake = s_display_until_us;
-        }
-        TickType_t wait = wake > now ? pdMS_TO_TICKS((wake - now) / 1000 + 1) : 0;
-
-        event_t ev;
-        if (xQueueReceive(s_queue, &ev, wait) == pdTRUE) {
-            bool was_on = display_is_on();
-            now = esp_timer_get_time();
-            switch (ev.type) {
-            case EV_TOUCH_MINUS:
-            case EV_TOUCH_PLUS:
-                // first touch only wakes the display; repeats while held are rate limited
-                if (was_on && s_mode == kSystemModeHeat && now - last_step > 250000) {
-                    apply_setpoint(s_setpoint + (ev.type == EV_TOUCH_PLUS ? 50 : -50), true);
-                    last_step = now;
-                }
-                show_setpoint();
-                break;
-            case EV_TOUCH_MODE:
-                if (!valve_is_homed()) {
-                    adapt_valve();
-                    regulate(true);
-                } else if (was_on) {
-                    s_mode = s_mode == kSystemModeHeat ? kSystemModeOff : kSystemModeHeat;
-                    set_attr(s_thermostat_ep, Thermostat::Id, Thermostat::Attributes::SystemMode::Id,
-                             esp_matter_enum8(s_mode));
-                    show_setpoint();
-                    regulate(true);
-                } else {
-                    show_setpoint();
-                }
-                break;
-            case EV_FACTORY_RESET:
-                show_text("rS", 3000);
-                valve_retract();                 // leave the valve open and the unit removable
-                vTaskDelay(pdMS_TO_TICKS(1000));
-                esp_matter::factory_reset();     // erases fabrics and reboots
-                break;
-            case EV_SET_SETPOINT:
-                if (ev.value != s_setpoint) {
-                    apply_setpoint(ev.value, false);
-                    regulate(false);
-                }
-                break;
-            case EV_SET_MODE:
-                if (ev.value != s_mode) {
-                    s_mode = (uint8_t)ev.value;
-                    regulate(true);
-                }
-                break;
-            case EV_IDENTIFY:
-                show_text("Id", 5000);
-                break;
-            }
-        }
-
-        now = esp_timer_get_time();
-        if (display_is_on() && now >= s_display_until_us) {
-            display_off();
-        }
-        if (now >= next_sample) {
-            next_sample = now + TRV_SAMPLE_PERIOD_S * 1000000LL;
-            sample_temperature();
-            if (++samples % 30 == 0) {
-                publish_battery();
-            }
-            if (now >= next_exercise && valve_is_homed() && !s_bat_critical) {
-                // weekly full stroke against a stuck valve pin; also re-finds the closed point
-                next_exercise = now + TRV_EXERCISE_PERIOD_S * 1000000LL;
-                int keep = valve_get_open();
-                valve_set_open(0);
-                valve_set_open(100);
-                valve_set_open(keep);
-            }
-            regulate(false);
-        }
-    }
+    return chip::Server::GetInstance().GetFabricTable().FabricCount();
+}
+extern "C" void trv_platform_factory_reset(void) { esp_matter::factory_reset(); }
+extern "C" void trv_platform_delay_ms(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
+extern "C" void trv_platform_log(float temp, int16_t setpoint, uint8_t mode, int opening)
+{
+    ESP_LOGI(TAG, "T=%.2f C set=%.2f C mode=%u valve=%d%% bat=%d mV", temp,
+             setpoint / 100.0f, mode, opening, s_bat_mv);
 }
 
-extern "C" void app_main()
+extern "C" void trv_platform_init()
 {
     nvs_flash_init();
 
@@ -471,7 +303,7 @@ extern "C" void app_main()
     };
     esp_pm_configure(&pm_config);
 
-    s_queue = xQueueCreate(16, sizeof(event_t));
+    s_queue = xQueueCreate(16, sizeof(trv_event_t));
     display_init();
     ESP_ERROR_CHECK(adc_init());
     ESP_ERROR_CHECK(valve_init());
@@ -492,5 +324,10 @@ extern "C" void app_main()
     esp_err_t err = esp_matter::start(app_event_cb);
     ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Failed to start Matter, err:%d", err));
 
-    xTaskCreate(control_task, "control", 6144, NULL, 5, NULL);
+}
+
+extern "C" void trv_platform_start_control_task()
+{
+    BaseType_t result = xTaskCreate(trv_control_task, "control", 6144, NULL, 5, NULL);
+    ESP_ERROR_CHECK(result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }
