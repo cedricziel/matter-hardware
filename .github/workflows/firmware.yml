@@ -2,19 +2,11 @@ name: Firmware
 
 on:
   push:
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "crates/**"
-      - "trv/firmware/**"
-      - ".github/workflows/firmware.yml"
+    branches:
+      - main
   pull_request:
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "crates/**"
-      - "trv/firmware/**"
-      - ".github/workflows/firmware.yml"
+    branches:
+      - main
 
 permissions:
   contents: read
