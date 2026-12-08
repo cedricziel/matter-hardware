@@ -4,11 +4,11 @@ Battery powered radiator valve actuator for M30 x 1.5 valves: 3D printed body, r
 56 mm PCB, Matter-over-Thread thermostat firmware (heating only, sleepy end device).
 Size: 62 mm diameter, 98 mm from the valve seat.
 
-**Status: design files, nothing here has been built or tested on hardware.** The PCB
-passes KiCad DRC with no electrical errors and no unconnected nets, the STLs render as
-closed solids, and the firmware was written against the esp-matter v1.5 headers but has
-not been compiled. Expect a debugging round on each of the three. The list at the end
-says what to check first.
+**Status: no hardware has been built, printed, flashed, or tested.** The PCB passes
+KiCad DRC with no electrical errors or unconnected nets, and the STLs render as closed
+solids. The Rust workspace tests pass, and the ESP-IDF 5.5.5 build produces an ESP32-C6
+firmware image. The binary uses 1,657,296 bytes and leaves 308,784 bytes free in each
+OTA slot. Check the list at the end before ordering parts.
 
 ![PCB](docs/pcb.png)
 ![Printed parts](docs/printed-parts.png)
@@ -96,9 +96,10 @@ says what to check first.
 
 ## Firmware
 
-Needs ESP-IDF v5.5.x and esp-matter `release/v1.5` set up as in the esp-matter docs.
+Needs Rust with the `riscv32imac-unknown-none-elf` target, ESP-IDF v5.5.x, and esp-matter `release/v1.5` set up as in the esp-matter docs. The firmware app and shared control logic are Rust. C++ provides the ESP-Matter and FreeRTOS boundary.
 
 ```sh
+rustup target add riscv32imac-unknown-none-elf
 cd firmware
 idf.py set-target esp32c6
 idf.py build
@@ -118,8 +119,9 @@ Thread network.
 0.5 K steps, MODE toggles Heat and Off (`--`), holding MODE for 8 s retracts the plunger
 and does a factory reset (`rS`). The bottom row of the display is the valve opening.
 
-**Tunables** are all in `firmware/main/board.h`: encoder present or not, gear ratio,
-stall current, stroke, PI gains, display rotation, battery thresholds.
+**Tunables:** edit `firmware/main/board.h` for motor and board settings, including the encoder, gear ratio, stall current, stroke, and display rotation. Edit the constants at the top of `firmware/rust/app/src/lib.rs` for PI gains, setpoint limits, battery thresholds, frost protection, and sample periods.
+
+Run the host tests with `cargo test --workspace --locked`. They cover the shared control policy, motor protections, display rendering, and SHT31 decoding. The Rust firmware library also cross-compiles with `cargo build --locked -p trv-firmware --target riscv32imac-unknown-none-elf --release`.
 
 ## Check these before spending money
 
