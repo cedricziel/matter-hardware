@@ -182,8 +182,12 @@ unsafe fn retract(state: &mut ValveState) -> ResultCode {
     state.pos_um = 0;
     state.noenc_remainder_um = 0.0;
     let relax_um = (state.config.relax_mm * 1_000.0) as i32;
-    let _ = run(state, 1, state.config.duty_home, relax_um);
-    ResultCode::Ok
+    let result = run(state, 1, state.config.duty_home, relax_um);
+    if matches!(result, ResultCode::Ok) {
+        ResultCode::Ok
+    } else {
+        result
+    }
 }
 
 unsafe fn recalculate_endpoints(state: &mut ValveState) {
@@ -258,12 +262,11 @@ pub unsafe extern "C" fn valve_set_open(requested_pct: i32) -> i32 {
     let mut result = run(state, dir, state.config.duty_run, target);
     if matches!(result, ResultCode::Stall) && dir > 0 {
         recalculate_endpoints(state);
-        let _ = run(state, -1, state.config.duty_run, state.closed_um);
-        result = ResultCode::Ok;
+        result = run(state, -1, state.config.duty_run, state.closed_um);
     }
     if matches!(result, ResultCode::Ok) {
         state.pct = pct;
-    } else if matches!(result, ResultCode::Timeout) {
+    } else if matches!(result, ResultCode::Timeout | ResultCode::Stall) {
         state.homed = false;
     }
     result as i32
@@ -279,6 +282,31 @@ pub unsafe extern "C" fn valve_is_homed() -> bool {
 /// Returns the last successfully commanded opening, or -1 if unavailable.
 pub unsafe extern "C" fn valve_get_open() -> i32 {
     (*core::ptr::addr_of!(STATE)).pct
+}
+
+fn calibrated_position_pct(state: &ValveState) -> i32 {
+    let travel = state.open_um - state.closed_um;
+    if !state.homed || travel.abs() < 30 {
+        return -1;
+    }
+    ((state.pos_um - state.closed_um) * 100 / travel).clamp(0, 100)
+}
+
+fn position_is_estimated(state: &ValveState) -> bool {
+    state.config.has_encoder == 0
+}
+
+/// Returns calibrated measured travel percent, or -1 until homed or after a motion fault.
+/// This is distinct from `valve_get_open`, which is the last commanded setpoint.
+#[no_mangle]
+pub unsafe extern "C" fn valve_get_position() -> i32 {
+    calibrated_position_pct(&*core::ptr::addr_of!(STATE))
+}
+
+/// Returns true when position is inferred from run time instead of encoder counts.
+#[no_mangle]
+pub unsafe extern "C" fn valve_position_is_estimated() -> bool {
+    position_is_estimated(&*core::ptr::addr_of!(STATE))
 }
 
 #[cfg(test)]
@@ -363,6 +391,31 @@ mod tests {
             pct: -1,
             initialized: true,
         }
+    }
+
+    #[test]
+    fn calibrated_position_is_invalid_until_homed_and_tracks_travel() {
+        let mut state = test_state(1_000);
+        state.closed_um = 3_200;
+        state.open_um = 200;
+        state.pos_um = 1_700;
+        assert_eq!(calibrated_position_pct(&state), -1);
+        state.homed = true;
+        assert_eq!(calibrated_position_pct(&state), 50);
+        state.pos_um = 3_500;
+        assert_eq!(calibrated_position_pct(&state), 0);
+        state.pos_um = 0;
+        assert_eq!(calibrated_position_pct(&state), 100);
+        state.open_um = state.closed_um;
+        assert_eq!(calibrated_position_pct(&state), -1);
+    }
+
+    #[test]
+    fn position_source_reports_encoder_or_estimation() {
+        let mut state = test_state(1_000);
+        assert!(position_is_estimated(&state));
+        state.config.has_encoder = 1;
+        assert!(!position_is_estimated(&state));
     }
 
     unsafe fn reset_mock(current_ma: i32) {
