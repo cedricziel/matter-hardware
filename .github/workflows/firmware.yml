@@ -5,8 +5,6 @@ on:
     branches:
       - main
   pull_request:
-    branches:
-      - main
 
 permissions:
   contents: read
@@ -19,10 +17,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-          targets: riscv32imac-unknown-none-elf
       - run: cargo --locked fmt --all -- --check
       - run: cargo test --workspace --locked
-      - run: cargo --locked check --release --target riscv32imac-unknown-none-elf -p trv-firmware
 
   esp-idf:
     runs-on: ubuntu-latest
@@ -34,16 +30,48 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/local/share/powershell /usr/share/dotnet /opt/ghc
           df -h /
-      - name: Build firmware in ESP-Matter image
+      - name: Build firmware and image in ESP-IDF image
         run: |
           docker run --rm \
             --volume "$GITHUB_WORKSPACE:/project" \
             --workdir /project \
             --env IDF_TARGET=esp32c6 \
-            --entrypoint /bin/bash \
-            espressif/esp-matter:release-v1.5_idf_v5.5.5 \
-            -euc 'set -o pipefail
-              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            --env MCU=esp32c6 \
+            --env CARGO_TARGET_DIR=/project/target \
+            espressif/idf:v5.5.5 \
+            bash -euc 'set -o pipefail
+              apt-get update
+              apt-get install -y --no-install-recommends libclang-dev
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
               source "$HOME/.cargo/env"
-              rustup target add riscv32imac-unknown-none-elf
-              /opt/esp/entrypoint.sh idf.py -C /project/trv/firmware build'
+              rustup toolchain install nightly-2026-09-10 --component rust-src --component rustfmt
+              cargo +nightly-2026-09-10 install ldproxy --locked
+              cargo +nightly-2026-09-10 build -Zbuild-std=std,panic_abort --locked --release --target riscv32imac-esp-espidf -p trv-firmware --bin trv-firmware --features espidf-app
+              mkdir -p trv/firmware/build
+              esptool.py --chip esp32c6 elf2image --flash_mode dio --flash_size 4MB --flash_freq 80m -o trv/firmware/build/trv.bin target/riscv32imac-esp-espidf/release/trv-firmware'
+      - name: Check image fits OTA partitions
+        run: |
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+
+          partition_table = Path("trv/firmware/partitions.csv")
+          ota_sizes = []
+          with partition_table.open(newline="") as file:
+              for row in csv.reader(file):
+                  if len(row) < 5 or not row[0].strip() or row[0].lstrip().startswith("#"):
+                      continue
+                  if row[1].strip() == "app" and row[2].strip().startswith("ota_"):
+                      ota_sizes.append(int(row[4].strip(), 0))
+
+          if not ota_sizes:
+              raise SystemExit("No OTA app partitions found in partitions.csv")
+
+          image = Path("trv/firmware/build/trv.bin")
+          image_size = image.stat().st_size
+          partition_size = min(ota_sizes)
+          if image_size > partition_size:
+              raise SystemExit(f"{image} is {image_size} bytes, exceeding the {partition_size}-byte OTA partition")
+
+          print(f"{image}: {image_size} bytes; OTA partition: {partition_size} bytes; free: {partition_size - image_size} bytes")
+          PY

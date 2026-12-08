@@ -2,9 +2,38 @@
 name = "trv-firmware"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
+publish = false
+build = "build.rs"
+
+[features]
+espidf-app = []
 
 [dependencies]
 firmware-base = { path = "../../../../crates/firmware-base" }
 
-[lib]
-crate-type = ["staticlib"]
+[target.'cfg(target_os = "espidf")'.dependencies]
+rs-matter-espidf = { git = "https://github.com/sysgrok/esp-idf-matter", rev = "a4ff6cc358e35322348619996ebd79bb97722945", features = ["examples", "case-resumption"] }
+esp-idf-svc = { version = "0.54.2", default-features = false, features = ["std", "embassy-time-driver", "experimental"] }
+anyhow = "1"
+log = { version = "0.4", features = ["release_max_level_warn"] }
+rand = "0.10"
+static_cell = "2.1"
+async-channel = "2"
+futures = "0.3"
+embassy-time-queue-utils = { version = "0.3", features = ["generic-queue-64"] }
+
+[[bin]]
+name = "trv-firmware"
+path = "src/main.rs"
+required-features = ["espidf-app"]
+
+[package.metadata.esp-idf-sys]
+esp_idf_version = "v5.5.5"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["../../components/trv_board"]
+
+[build-dependencies]
+embuild = { version = "0.33", features = ["espidf"] }
+
