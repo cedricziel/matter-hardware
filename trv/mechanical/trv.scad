@@ -131,7 +131,7 @@ usb_body_x0 = usb_face_x - usb_body_d;
 usb_body_z0 = z_pcb - usb_body_h;
 usb_plug_outer_x = max(od/2, usb_outer_x) + 0.25;
 usb_relief_outer = sqrt(usb_face_x*usb_face_x + (abs(usb_y) + usb_body_w/2)*(abs(usb_y) + usb_body_w/2)) + usb_body_clear;
-usb_relief_z0 = usb_body_z0 - usb_body_clear;
+usb_relief_z0 = z_body0 - 0.01;
 usb_relief_z1 = z_pcb + usb_body_clear;
 
 eps = 0.01;
@@ -276,7 +276,7 @@ module shell() {
         // vents for the SHT31 (bottom, front)
         for (a = [-24, -12, 0, 12, 24]) rot(270 + a) translate([r_shell_i - 1, -0.8, z_face - 12])
             cube([wall + 2, 1.6, 9]);
-        // The full ring clears axial insertion from any of the three symmetric bayonet entries.
+        // The ring clears the connector through axial insertion and the bayonet turn.
         rotate_extrude(angle = 360)
             translate([r_shell_i - eps, usb_relief_z0])
                 square([usb_relief_outer - r_shell_i + eps, usb_relief_z1 - usb_relief_z0]);
