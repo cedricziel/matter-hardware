@@ -15,7 +15,7 @@ board = pcbnew.LoadBoard(os.path.join(HERE, "trv_unrouted.kicad_pcb"))
 def set_usb_netclass(target):
     usb_nc = next((nc for nc in target.GetAllNetClasses().values() if nc.GetName() == "USB"), None)
     if usb_nc is None:
-        usb_nc = pcbnew.NETCLASS(target)
+        usb_nc = pcbnew.NETCLASS("USB")
         usb_nc.SetName("USB")
         usb_nc.SetClearance(pcbnew.FromMM(0.1))
         usb_nc.SetTrackWidth(pcbnew.FromMM(0.1))
@@ -39,58 +39,85 @@ def P(x, y):
     return pcbnew.VECTOR2I(int(round(float(x) * scale)), int(round(-float(y) * scale)))
 
 
+def dedup_coordinate(value):
+    return int(round(value / 1000)) * 1000
+
+
+def dedup_point(point):
+    return dedup_coordinate(point.x), dedup_coordinate(point.y)
+
+
 layers = {"F.Cu": pcbnew.F_Cu, "B.Cu": pcbnew.B_Cu}
 out = ses[ses.index("(network_out"):]
-ntracks = nvias = 0
-existing_tracks = set()
-existing_vias = set()
-for item in board.GetTracks():
-    netcode = item.GetNetCode()
-    if item.Type() == pcbnew.PCB_VIA_T:
-        p = item.GetPosition()
-        existing_vias.add((netcode, p.x, p.y, item.GetWidth(), item.GetDrill()))
-    else:
-        a, b = item.GetStart(), item.GetEnd()
-        ends = tuple(sorted(((a.x, a.y), (b.x, b.y))))
-        existing_tracks.add((netcode, item.GetLayer(), ends, item.GetWidth()))
-for m in re.finditer(r"\(net (\"[^\"]+\"|\S+)(.*?)(?=\n      \(net |\n    \)\n)", out, re.S):
-    name = m.group(1).strip('"')
+net_blocks = []
+for match in re.finditer(r"\(net (\"[^\"]+\"|\S+)(.*?)(?=\n      \(net |\n    \)\n)", out, re.S):
+    name = match.group(1).strip('"')
     net = board.FindNet(name)
     if net is None:
         sys.exit("unknown net " + name)
-    body = m.group(2)
-    for w in re.finditer(r"\(path (\S+) (\d+)\s+([-\d\s.]+)\)", body):
-        pts = w.group(3).split()
-        xy = [P(pts[i], pts[i + 1]) for i in range(0, len(pts), 2)]
-        for a, b in zip(xy, xy[1:]):
-            ends = tuple(sorted(((a.x, a.y), (b.x, b.y))))
-            key = (net.GetNetCode(), layers[w.group(1)], ends, int(round(int(w.group(2)) * scale)))
-            if key in existing_tracks:
-                continue
-            t = pcbnew.PCB_TRACK(board)
-            t.SetStart(a)
-            t.SetEnd(b)
-            t.SetWidth(int(round(int(w.group(2)) * scale)))
-            t.SetLayer(layers[w.group(1)])
-            t.SetNet(net)
-            board.Add(t)
-            existing_tracks.add(key)
-            ntracks += 1
-    for v in re.finditer(r"\(via \"?Via\[0-1\]_(\d+):(\d+)_um\"?\s+(-?[\d.]+)\s+(-?[\d.]+)", body):
-        pos = P(v.group(3), v.group(4))
-        key = (net.GetNetCode(), pos.x, pos.y,
-               pcbnew.FromMM(int(v.group(1)) / 1000), pcbnew.FromMM(int(v.group(2)) / 1000))
+    net_blocks.append((name, net, match.group(2)))
+
+ntracks = nvias = 0
+deduplicated_tracks = deduplicated_vias = 0
+existing_tracks = set()
+existing_vias = set()
+via_positions = {}
+for item in board.GetTracks():
+    netcode = item.GetNetCode()
+    if item.Type() == pcbnew.PCB_VIA_T:
+        position = item.GetPosition()
+        base_key = (netcode, *dedup_point(position))
+        via_positions[base_key] = position
+        existing_vias.add((netcode, *dedup_point(position),
+                           dedup_coordinate(item.GetWidth()), dedup_coordinate(item.GetDrill())))
+    else:
+        a, b = item.GetStart(), item.GetEnd()
+        ends = tuple(sorted((dedup_point(a), dedup_point(b))))
+        existing_tracks.add((netcode, item.GetLayer(), ends, dedup_coordinate(item.GetWidth())))
+
+for _, net, body in net_blocks:
+    for match in re.finditer(r"\(via \"?Via\[0-1\]_(\d+):(\d+)_um\"?\s+(-?[\d.]+)\s+(-?[\d.]+)", body):
+        position = P(match.group(3), match.group(4))
+        base_key = (net.GetNetCode(), *dedup_point(position))
+        key = (*base_key,
+               dedup_coordinate(pcbnew.FromMM(int(match.group(1)) / 1000)),
+               dedup_coordinate(pcbnew.FromMM(int(match.group(2)) / 1000)))
         if key in existing_vias:
+            deduplicated_vias += 1
             continue
         via = pcbnew.PCB_VIA(board)
-        via.SetPosition(pos)
-        via.SetWidth(pcbnew.FromMM(int(v.group(1)) / 1000))
-        via.SetDrill(pcbnew.FromMM(int(v.group(2)) / 1000))
+        via.SetPosition(position)
+        via.SetWidth(pcbnew.FromMM(int(match.group(1)) / 1000))
+        via.SetDrill(pcbnew.FromMM(int(match.group(2)) / 1000))
         via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
         via.SetNet(net)
         board.Add(via)
         existing_vias.add(key)
+        via_positions[base_key] = via.GetPosition()
         nvias += 1
+
+for _, net, body in net_blocks:
+    for wire in re.finditer(r"\(path (\S+) (\d+)\s+([-\d\s.]+)\)", body):
+        points = wire.group(3).split()
+        xy = [P(points[index], points[index + 1]) for index in range(0, len(points), 2)]
+        for start, end in zip(xy, xy[1:]):
+            start = via_positions.get((net.GetNetCode(), *dedup_point(start)), start)
+            end = via_positions.get((net.GetNetCode(), *dedup_point(end)), end)
+            ends = tuple(sorted((dedup_point(start), dedup_point(end))))
+            width = int(round(int(wire.group(2)) * scale))
+            key = (net.GetNetCode(), layers[wire.group(1)], ends, dedup_coordinate(width))
+            if key in existing_tracks:
+                deduplicated_tracks += 1
+                continue
+            track = pcbnew.PCB_TRACK(board)
+            track.SetStart(start)
+            track.SetEnd(end)
+            track.SetWidth(width)
+            track.SetLayer(layers[wire.group(1)])
+            track.SetNet(net)
+            board.Add(track)
+            existing_tracks.add(key)
+            ntracks += 1
 
 # ---- GND stitching --------------------------------------------------------------
 # Freerouting assumes the back pour reaches every GND via, but signal tracks on
@@ -376,5 +403,13 @@ board = pcbnew.LoadBoard(final)
 board.BuildConnectivity()
 unconnected = board.GetConnectivity().GetUnconnectedCount(False)
 print("tracks+vias", len(board.GetTracks()), "unconnected", unconnected)
+print("deduplicated session copper", deduplicated_tracks, "tracks and", deduplicated_vias, "vias")
 if unconnected:
     raise SystemExit(f"Connectivity still has {unconnected} unconnected items")
+subprocess.run([
+    sys.executable,
+    os.path.join(HERE, "drc_check.py"),
+    final,
+    rpt,
+    "--update-notes",
+], cwd=HERE, check=True)

@@ -47,16 +47,17 @@ There is no .kicad_sch; this table and gen_pcb.py are the schematic.
 
 ## Clearance and fabrication limits
 
-| Check | Configured design limit | Measured routed minimum |
+| Check | Configured design limit | Measured routed minimum / sweep result |
 |---|---:|---:|
 | Copper-to-copper clearance | 0.20 mm default, 0.10 mm for USB nets | 0.1019 mm |
 | Copper-to-drilled-hole clearance | 0.20 mm | 0.2005 mm |
 | USB track width | 0.10 mm minimum | 0.10 mm |
 | USB via | 0.40 mm diameter, 0.20 mm drill | 0.40 mm diameter, 0.20 mm drill |
 
-The measured minima come from a DRC clearance sweep on the routed board. The closest
-copper pair and hole gap can change when routing changes. The normal project DRC reports
-no clearance or hole-clearance errors at the configured limits.
+The clearance results come from a routed-board sweep at the stated thresholds. A numeric
+minimum is shown only when the sweep reported an actual clearance violation. Track and
+via dimensions are measured from routed USB nets. The normal project DRC error gate and
+connectivity check passed before these notes were updated.
 
 These values are KiCad design constraints and routed-board measurements. They are not
 fabricator capability limits. The repository does not name a PCB fabricator or record

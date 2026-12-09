@@ -169,7 +169,7 @@ def build(edge_r=BOARD_R, pour=True):
     ds.m_HoleClearance = mm(0.2)
     ds.m_CopperEdgeClearance = mm(0.4)
 
-    usb_nc = pcbnew.NETCLASS(board)
+    usb_nc = pcbnew.NETCLASS("USB")
     usb_nc.SetName("USB")
     usb_nc.SetClearance(mm(0.1))
     usb_nc.SetTrackWidth(mm(0.1))
@@ -355,6 +355,45 @@ def add_usb_fanouts(board):
         board.Add(via)
 
 
+def deduplicate_dsn_netclasses(dsn, usb_names):
+    classes = []
+    for match in re.finditer(r"\(class\s+([^\s()]+)", dsn):
+        circuit_start = dsn.find("(circuit", match.end())
+        if circuit_start < 0:
+            raise ValueError(f"DSN class {match.group(1)} has no circuit block")
+        classes.append((match.group(1), match.end(), circuit_start))
+
+    if sum(name == "USB" for name, _, _ in classes) != 1:
+        raise ValueError("DSN must contain exactly one USB netclass")
+
+    for class_name, header_start, circuit_start in reversed(classes):
+        if class_name == "USB":
+            header = " " + " ".join(usb_names) + "\n      "
+        else:
+            header = dsn[header_start:circuit_start]
+            for net_name in usb_names:
+                header = re.sub(
+                    rf"(?<![A-Za-z0-9_]){re.escape(net_name)}(?![A-Za-z0-9_])",
+                    "",
+                    header,
+                )
+        dsn = dsn[:header_start] + header + dsn[circuit_start:]
+
+    final_classes = []
+    for match in re.finditer(r"\(class\s+([^\s()]+)", dsn):
+        circuit_start = dsn.find("(circuit", match.end())
+        final_classes.append((match.group(1), dsn[match.end():circuit_start]))
+    for net_name in usb_names:
+        owners = [
+            class_name
+            for class_name, header in final_classes
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(net_name)}(?![A-Za-z0-9_])", header)
+        ]
+        if owners != ["USB"]:
+            raise ValueError(f"DSN net {net_name} must belong to USB exactly once; found {owners}")
+    return dsn
+
+
 def assign_usb_netclass(board):
     usb_nc = next(nc for nc in board.GetAllNetClasses().values() if nc.GetName() == "USB")
     for name in ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
@@ -382,14 +421,7 @@ if __name__ == "__main__":
         dsn = open(dsn_path).read()
         usb_names = ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
                      "USB_DP_MCU", "USB_DM_MCU")
-        default_start = dsn.index("(class kicad_default")
-        usb_start = dsn.index("(class USB", default_start)
-        default = dsn[default_start:usb_start]
-        members, rules = default.split("(circuit", 1)
-        for name in usb_names:
-            members = re.sub(r"\b" + name + r"\b", "", members)
-        dsn = (dsn[:default_start] + members + "(circuit" + rules +
-               dsn[usb_start:].replace("(class USB\n", "(class USB " + " ".join(usb_names) + "\n", 1))
+        dsn = deduplicate_dsn_netclasses(dsn, usb_names)
         open(dsn_path, "w").write(dsn)
     for f in os.listdir(HERE):
         if f.startswith("_dsn_tmp"):
