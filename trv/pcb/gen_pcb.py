@@ -10,9 +10,12 @@ routed session, pours GND and writes the final board.
 Coordinates are in mm relative to the board centre, KiCad convention (y down).
 Component side (F.Cu) faces the batteries; device "up" is -y.
 """
+import csv
 import math
 import os
+import re
 import sys
+from collections import defaultdict
 import pcbnew
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +37,7 @@ SOT89 = ("Package_TO_SOT_SMD", "SOT-89-3")
 SOIC8 = ("Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm")
 PAD = ("TestPoint", "TestPoint_THTPad_D2.0mm_Drill1.0mm")
 HOLE = ("MountingHole", "MountingHole_3.2mm_M3")
+USB_C = ("Connector_USB", "USB_C_Receptacle_HRO_TYPE-C-31-M-12")
 
 
 def hdr(n):
@@ -50,7 +54,7 @@ PARTS = {
         "15": "IO9", "16": "DISP_CLK", "17": "DISP_DIN", "18": "DISP_CS",
         "19": "DISP_EN", "20": "SDA", "21": "SCL",
         "24": "RXD", "25": "TXD", "26": "ISENSE", "27": "VBAT_SENSE",
-        "28": "GND", "29": "GND"}),
+        "13": "USB_DM_MCU", "14": "USB_DP_MCU", "28": "GND", "29": "GND"}),
     "R3": (R0805, "10k", -7.5, 3.0, 0, {"1": "+3V3", "2": "EN"}),
     "C8": (C0805, "1u", -3.5, 3.0, 0, {"1": "EN", "2": "GND"}),
     "R4": (R0805, "10k", 4.5, 3.0, 0, {"1": "+3V3", "2": "IO8"}),
@@ -58,6 +62,18 @@ PARTS = {
     "C4": (C0805, "100n", -13.6, -19.6, 0, {"1": "+3V3", "2": "GND"}),
     "J2": (hdr(6), "PROG GND 3V3 TX RX EN IO9", -6.35, 7.6, 90, {
         "1": "GND", "2": "+3V3", "3": "TXD", "4": "RXD", "5": "EN", "6": "IO9"}),
+    # USB-C native USB Serial/JTAG service port. Rotated 90° so the mating
+    # face points radially out through the +X shell aperture.
+    "J7": (USB_C, "USB-C UPDATE (data only)", 25.3, -0.5, 90, {
+        "A1": "GND", "A4": "USB_VBUS", "A5": "USB_CC1", "A6": "USB_DP_CONN",
+        "A7": "USB_DM_CONN", "A9": "USB_VBUS", "A12": "GND", "B1": "GND",
+        "B4": "USB_VBUS", "B5": "USB_CC2", "B6": "USB_DP_CONN", "B7": "USB_DM_CONN",
+        "B9": "USB_VBUS", "B12": "GND", "S1": "GND"}),
+    "R14": (R0805, "5.1k", 10.0, 6.0, 0, {"1": "USB_CC1", "2": "GND"}),
+    "R15": (R0805, "5.1k", 17.0, 17.0, 0, {"1": "USB_CC2", "2": "GND"}),
+    "U7": (SOT236, "USBLC6-2SC6", 24.25, 6.7, 0, {
+        "1": "USB_DP_CONN", "6": "USB_DP_MCU", "3": "USB_DM_CONN", "4": "USB_DM_MCU",
+        "2": "GND", "5": "USB_VBUS"}),
 
     # ---- power -----------------------------------------------------------
     "J1": (PAD, "BAT+", 19.3, -17.6, 0, {"1": "VBAT_RAW"}),
@@ -66,10 +82,10 @@ PARTS = {
     "U2": (SOT89, "HT7833", 14.6, -9.6, 0, {"1": "GND", "2": "VBAT", "3": "+3V3"}),
     "C1": (C0805, "10u", 19.6, -9.6, 90, {"1": "VBAT", "2": "GND"}),
     "C2": (C0805, "10u", 22.4, -9.6, 90, {"1": "+3V3", "2": "GND"}),
-    "C3": (CTAN, "220u 6.3V", 17.6, -3.6, 0, {"1": "+3V3", "2": "GND"}),
+    "C3": (CTAN, "220u 6.3V", 15.0, -3.6, 0, {"1": "+3V3", "2": "GND"}),
     "R1": (R0805, "1M", 13.4, 2.2, 0, {"1": "VBAT", "2": "VBAT_SENSE"}),
     "R2": (R0805, "1M", 17.5, 2.2, 0, {"1": "VBAT_SENSE", "2": "GND"}),
-    "C7": (C0805, "100n", 21.6, 2.2, 0, {"1": "VBAT_SENSE", "2": "GND"}),
+    "C7": (C0805, "100n", 14.0, 6.5, 0, {"1": "VBAT_SENSE", "2": "GND"}),
 
     # ---- touch (3x TTP223, copper-tape electrodes on wires) ---------------
     "U4": (SOT236, "TTP223-BA6", -12.9, -15.0, 0, {"1": "T_MINUS", "2": "GND", "3": "TS_MINUS", "5": "+3V3"}),
@@ -147,10 +163,19 @@ def build(edge_r=BOARD_R, pour=True):
     nc.SetTrackWidth(mm(0.3))
     nc.SetViaDiameter(mm(0.7))
     nc.SetViaDrill(mm(0.35))
-    ds.m_TrackMinWidth = mm(0.2)
-    ds.m_ViasMinSize = mm(0.6)
-    ds.m_MinThroughDrill = mm(0.3)
+    ds.m_TrackMinWidth = mm(0.1)
+    ds.m_ViasMinSize = mm(0.4)
+    ds.m_MinThroughDrill = mm(0.2)
+    ds.m_HoleClearance = mm(0.2)
     ds.m_CopperEdgeClearance = mm(0.4)
+
+    usb_nc = pcbnew.NETCLASS("USB")
+    usb_nc.SetName("USB")
+    usb_nc.SetClearance(mm(0.1))
+    usb_nc.SetTrackWidth(mm(0.1))
+    usb_nc.SetViaDiameter(mm(0.4))
+    usb_nc.SetViaDrill(mm(0.2))
+    ds.m_NetSettings.m_NetClasses["USB"] = usb_nc
 
     nets = {}
 
@@ -183,6 +208,15 @@ def build(edge_r=BOARD_R, pour=True):
             sys.exit("%s: pads %s not in footprint" % (ref, missing))
         if ref.startswith("H"):
             fp.Reference().SetVisible(False)
+
+    for reference, pad_number in (("C9", "2"), ("J7", "S1")):
+        fp = next(f for f in board.GetFootprints() if f.GetReference() == reference)
+        pad = next(p for p in fp.Pads() if p.GetNumber() == pad_number)
+        pad.SetZoneConnection(pcbnew.ZONE_CONNECTION_FULL)
+
+    for name in ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
+                 "USB_DP_MCU", "USB_DM_MCU"):
+        net(name).SetNetClass(usb_nc)
 
     # outline
     edge = pcbnew.PCB_SHAPE(board)
@@ -221,7 +255,7 @@ def build(edge_r=BOARD_R, pour=True):
         z.SetMinThickness(mm(0.25))
         z.SetPadConnection(pcbnew.ZONE_CONNECTION_THERMAL)
         z.SetThermalReliefGap(mm(0.3))
-        z.SetThermalReliefSpokeWidth(mm(0.5))
+        z.SetThermalReliefSpokeWidth(mm(0.3))
         z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)
         ol = z.Outline()
         ol.NewOutline()
@@ -233,8 +267,144 @@ def build(edge_r=BOARD_R, pour=True):
     return board
 
 
+
+def ref_sort(reference):
+    match = re.fullmatch(r"([A-Za-z]+)(\d+)", reference)
+    return (match.group(1), int(match.group(2))) if match else (reference, 0)
+
+
+def write_release_artifacts(board):
+    footprints = sorted(board.GetFootprints(), key=lambda fp: ref_sort(fp.GetReference()))
+    grouped = defaultdict(list)
+    for fp in footprints:
+        if fp.GetFPIDAsString().startswith("MountingHole_"):
+            continue
+        grouped[(fp.GetValue(), fp.GetFPIDAsString())].append(fp.GetReference())
+
+    bom_path = os.path.join(HERE, "bom.csv")
+    with open(bom_path, "w", newline="") as output:
+        writer = csv.writer(output, lineterminator="\n")
+        writer.writerow(("Qty", "Value", "Footprint", "References"))
+        for (value, footprint), references in sorted(
+                grouped.items(), key=lambda item: ref_sort(item[1][0])):
+            writer.writerow((len(references), value, footprint,
+                             " ".join(references)))
+
+    pos_path = os.path.join(HERE, "trv-pos.csv")
+    with open(pos_path, "w", newline="") as output:
+        writer = csv.writer(output, lineterminator="\n", quoting=csv.QUOTE_ALL)
+        writer.writerow(("Ref", "Val", "Package", "PosX", "PosY", "Rot", "Side"))
+        for fp in footprints:
+            if fp.IsExcludedFromPosFiles():
+                continue
+            position = fp.GetPosition()
+            side = "top" if fp.GetLayer() == pcbnew.F_Cu else "bottom"
+            writer.writerow((fp.GetReference(), fp.GetValue(), fp.GetFPIDAsString(),
+                             f"{pcbnew.ToMM(position.x):.6f}",
+                             f"{-pcbnew.ToMM(position.y):.6f}",
+                             f"{fp.GetOrientationDegrees():.6f}", side))
+
+    pins_by_net = defaultdict(list)
+    for fp in footprints:
+        for pad in fp.Pads():
+            name = pad.GetNetname()
+            if name:
+                pins_by_net[name].append(f"{fp.GetReference()}.{pad.GetNumber()}")
+    netlist_path = os.path.join(HERE, "..", "docs", "netlist.md")
+    clearance_marker = "\n## Clearance and fabrication limits\n"
+    clearance_notes = ""
+    if os.path.exists(netlist_path):
+        previous = open(netlist_path).read()
+        if clearance_marker in previous:
+            clearance_notes = clearance_marker + previous.split(clearance_marker, 1)[1]
+    with open(netlist_path, "w") as output:
+        output.write("# Netlist (generated from pcb/gen_pcb.py)\n\n")
+        output.write("There is no .kicad_sch; this table and gen_pcb.py are the schematic.\n\n")
+        output.write("| Net | Pins |\n|---|---|\n")
+        for name in sorted(pins_by_net):
+            pins = sorted(pins_by_net[name], key=lambda pin: ref_sort(pin.split(".", 1)[0]))
+            output.write(f"| {name} | {', '.join(pins)} |\n")
+        output.write(clearance_notes)
+
+def add_usb_fanouts(board):
+    """Add connector-side vias where the dense USB-C pad row fans out."""
+    fp = next(f for f in board.GetFootprints() if f.GetReference() == "J7")
+    fanouts = {"A5": -1.455, "A6": -1.455, "A7": -1.905,
+               "B5": -1.455, "B6": -1.455, "B7": -1.805}
+    for number, dx in fanouts.items():
+        pad = next(p for p in fp.Pads() if p.GetNumber() == number)
+        center = pad.GetPosition()
+        x0, y0 = pcbnew.ToMM(center.x), pcbnew.ToMM(center.y)
+        net = pad.GetNetCode()
+        via_x, via_y = x0 + dx, y0
+        points = [(x0, y0), (via_x, via_y)]
+        for (x1, y1), (x2, y2) in zip(points, points[1:]):
+            track = pcbnew.PCB_TRACK(board)
+            track.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(x1), pcbnew.FromMM(y1)))
+            track.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(x2), pcbnew.FromMM(y2)))
+            track.SetWidth(pcbnew.FromMM(0.1))
+            track.SetLayer(pcbnew.F_Cu)
+            track.SetNetCode(net)
+            board.Add(track)
+        via = pcbnew.PCB_VIA(board)
+        via.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(via_x), pcbnew.FromMM(via_y)))
+        via.SetWidth(pcbnew.FromMM(0.4))
+        via.SetDrill(pcbnew.FromMM(0.2))
+        via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+        via.SetNetCode(net)
+        board.Add(via)
+
+
+def deduplicate_dsn_netclasses(dsn, usb_names):
+    classes = []
+    for match in re.finditer(r"\(class\s+([^\s()]+)", dsn):
+        circuit_start = dsn.find("(circuit", match.end())
+        if circuit_start < 0:
+            raise ValueError(f"DSN class {match.group(1)} has no circuit block")
+        classes.append((match.group(1), match.end(), circuit_start))
+
+    if sum(name == "USB" for name, _, _ in classes) != 1:
+        raise ValueError("DSN must contain exactly one USB netclass")
+
+    for class_name, header_start, circuit_start in reversed(classes):
+        if class_name == "USB":
+            header = " " + " ".join(usb_names) + "\n      "
+        else:
+            header = dsn[header_start:circuit_start]
+            for net_name in usb_names:
+                header = re.sub(
+                    rf"(?<![A-Za-z0-9_]){re.escape(net_name)}(?![A-Za-z0-9_])",
+                    "",
+                    header,
+                )
+        dsn = dsn[:header_start] + header + dsn[circuit_start:]
+
+    final_classes = []
+    for match in re.finditer(r"\(class\s+([^\s()]+)", dsn):
+        circuit_start = dsn.find("(circuit", match.end())
+        final_classes.append((match.group(1), dsn[match.end():circuit_start]))
+    for net_name in usb_names:
+        owners = [
+            class_name
+            for class_name, header in final_classes
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(net_name)}(?![A-Za-z0-9_])", header)
+        ]
+        if owners != ["USB"]:
+            raise ValueError(f"DSN net {net_name} must belong to USB exactly once; found {owners}")
+    return dsn
+
+
+def assign_usb_netclass(board):
+    usb_nc = next(nc for nc in board.GetAllNetClasses().values() if nc.GetName() == "USB")
+    for name in ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
+                 "USB_DP_MCU", "USB_DM_MCU"):
+        board.FindNet(name).SetNetClass(usb_nc)
+
+
 if __name__ == "__main__":
     b = build()
+    write_release_artifacts(b)
+    add_usb_fanouts(b)
     out = os.path.join(HERE, "trv_unrouted.kicad_pcb")
     pcbnew.SaveBoard(out, b)
     b = pcbnew.LoadBoard(out)
@@ -242,7 +412,17 @@ if __name__ == "__main__":
     # pour, so GND is routed as a real net instead of being assumed to reach a plane
     tmp = os.path.join(HERE, "_dsn_tmp.kicad_pcb")
     pcbnew.SaveBoard(tmp, build(BOARD_R - 0.7, pour=False))
-    ok = pcbnew.ExportSpecctraDSN(pcbnew.LoadBoard(tmp), os.path.join(HERE, "trv.dsn"))
+    dsn_board = pcbnew.LoadBoard(tmp)
+    assign_usb_netclass(dsn_board)
+    add_usb_fanouts(dsn_board)
+    dsn_path = os.path.join(HERE, "trv.dsn")
+    ok = pcbnew.ExportSpecctraDSN(dsn_board, dsn_path)
+    if ok:
+        dsn = open(dsn_path).read()
+        usb_names = ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
+                     "USB_DP_MCU", "USB_DM_MCU")
+        dsn = deduplicate_dsn_netclasses(dsn, usb_names)
+        open(dsn_path, "w").write(dsn)
     for f in os.listdir(HERE):
         if f.startswith("_dsn_tmp"):
             os.remove(os.path.join(HERE, f))

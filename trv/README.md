@@ -91,7 +91,16 @@ that it fits the OTA partitions. Check the list at the end before ordering parts
    minus, right plus, top mode), fold each tail through its slot and solder a wire to it.
    Put the SHT31 into its pocket, the display into the frame with foam behind it, wire
    everything to the PCB, then screw bezel and PCB to the chassis with the two M3 x 25.
-8. **Shell:** line up the three slots with the lugs, push on, twist 25 degrees counter-clockwise (seen from the front) past the detent.
+8. **Shell:** align the three slots with the chassis lugs and choose the entry
+   position that places the USB-C opening over the PCB connector after locking.
+   Push the shell on, then turn it 25 degrees counter-clockwise (seen from the
+   front) past the detent. The lugs are symmetric, so only one of the three entry
+   positions aligns the opening with the connector. Leave about 20 mm of straight
+   clearance outside the shell for the plug and cable strain relief. The connector
+   clears the original chassis, so no chassis pocket is needed. The USB-C port is
+   the native USB data port. Its VBUS pin only feeds the ESD protector. It does not
+   power the device or charge the batteries. Keep the batteries installed or power
+   the board through J2 while flashing.
 
 ## Firmware
 
@@ -103,7 +112,7 @@ install ESP-IDF and set `IDF_PATH`.
 
 ```sh
 source "$IDF_PATH/export.sh"
-rustup toolchain install nightly-2026-09-10 --component rust-src
+rustup toolchain install nightly-2026-09-10 --component rust-src --component rustfmt
 cargo +nightly-2026-09-10 install ldproxy --locked
 cargo +nightly-2026-09-10 install espflash --locked
 cd ..

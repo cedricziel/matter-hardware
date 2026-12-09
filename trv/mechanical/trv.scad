@@ -106,6 +106,38 @@ sht_t        = 3.6;
 sht_y        = -21.0;
 sht_depth    = 11.0;
 
+// ---- USB-C service port (HRO TYPE-C-31-M-12, right-angle, faces +X) ---------------
+usb_board_y  = -0.5;    // KiCad PCB coordinate; board is flipped about X in assembly
+usb_y        = -usb_board_y;
+usb_face_x   = 28.98;   // mating plane in assembly coordinates
+usb_face_z   = 78.72;   // mating-face center in assembly coordinates
+usb_face_w   = 8.34;    // HRO mating face width
+usb_body_w   = 8.94;    // HRO shell/body width along the tangent
+usb_face_h   = 2.56;    // HRO mating face height
+usb_body_d   = 7.35;    // HRO body depth from mating face toward the PCB edge
+usb_body_h   = 3.26;    // HRO body height below the component-side PCB plane
+usb_z        = usb_face_z;
+usb_open_w   = 10.0;    // clears the 8.94 mm body width at the shell wall
+usb_open_h   = 4.0;     // clears the 3.26 mm body height vertically
+usb_outer_x  = sqrt((od/2)*(od/2) - usb_y*usb_y);
+usb_plug_nose_w = 8.3;
+usb_plug_nose_h = 2.4;
+usb_plug_mate_depth = 4.0;
+usb_plug_body_w = 12.0;
+usb_plug_body_h = 6.0;
+usb_plug_len = 20.0;    // straight plug/strain-relief clearance outside the shell
+usb_body_clear = 0.3;
+usb_body_x0 = usb_face_x - usb_body_d;
+usb_body_z0 = z_pcb - usb_body_h;
+usb_plug_outer_x = max(od/2, usb_outer_x) + 0.25;
+usb_relief_inner = r_shell_i - 0.5;  // overlap the bore to avoid a faceted seam
+usb_relief_outer = sqrt(usb_face_x*usb_face_x + (abs(usb_y) + usb_body_w/2)*(abs(usb_y) + usb_body_w/2)) + usb_body_clear;
+usb_relief_half = asin((usb_body_w/2 + usb_body_clear) / r_shell_i);
+usb_relief_angle = atan2(usb_y, usb_face_x);
+usb_relief_z0 = z_body0 - 0.01;
+usb_relief_lock_z0 = usb_body_z0 - usb_body_clear;
+usb_relief_z1 = z_pcb + usb_body_clear;
+
 eps = 0.01;
 
 // =============================================================================
@@ -156,7 +188,6 @@ module chassis() {
                 translate([-4, 26.6, z_front - eps]) cube([8, 3, z_pcb - z_front + eps]);
                 cylinder(r = r_ch, h = 200);
             }
-            // bayonet lugs
             for (a = lug_a) rot(a) translate([r_ch - 1, -lug_w/2, lug_z0])
                 cube([1 + lug_h, lug_w, lug_z1 - lug_z0]);
         }
@@ -249,6 +280,17 @@ module shell() {
         // vents for the SHT31 (bottom, front)
         for (a = [-24, -12, 0, 12, 24]) rot(270 + a) translate([r_shell_i - 1, -0.8, z_face - 12])
             cube([wall + 2, 1.6, 9]);
+        // The narrow track follows the connector at entry; the upper sector clears the turn.
+        rotate([0, 0, usb_relief_angle + twist - usb_relief_half])
+            rotate_extrude(angle = 2*usb_relief_half)
+                translate([usb_relief_inner, usb_relief_z0])
+                    square([usb_relief_outer - usb_relief_inner, usb_relief_z1 - usb_relief_z0]);
+        rotate([0, 0, usb_relief_angle - usb_relief_half])
+            rotate_extrude(angle = twist + 2*usb_relief_half)
+                translate([usb_relief_inner, usb_relief_lock_z0])
+                    square([usb_relief_outer - usb_relief_inner, usb_relief_z1 - usb_relief_lock_z0]);
+        translate([r_shell_i - 3, usb_y - usb_open_w/2, usb_z - usb_open_h/2])
+            cube([wall + 6, usb_open_w, usb_open_h]);
         // engraved touch icons on the front: "-" left, "+" right, ring on top
         translate([0, 0, z_end - 0.2]) linear_extrude(1) {
             translate([-25.2, -0.6]) square([5, 1.2]);
@@ -321,6 +363,25 @@ module mock() {
     }
     color("darkgreen") translate([-9, 0, z_pcb - 3.1]) cube([18, 25.5, 3.1]);
     color("firebrick") translate([-disp_w/2, -disp_w/2, z_disp0]) cube([disp_w, disp_w, disp_t]);
+    // Simplified HRO connector envelope below the PCB's battery-facing component side.
+    color("dimgray")
+        translate([usb_body_x0, usb_y - usb_body_w/2, usb_body_z0])
+            cube([usb_body_d, usb_body_w, usb_body_h]);
+    // The receptacle face is recessed ~2.74 mm behind the curved shell exterior.
+    color("silver")
+        translate([usb_face_x - 0.2, usb_y - usb_face_w/2, usb_z - usb_face_h/2])
+            cube([0.2, usb_face_w, usb_face_h]);
+    // Non-printed male metal nose reaches the recessed face through the shell wall.
+    color("silver")
+        translate([usb_face_x - usb_plug_mate_depth,
+                   usb_y - usb_plug_nose_w/2, usb_z - usb_plug_nose_h/2])
+            cube([usb_plug_outer_x - usb_face_x + usb_plug_mate_depth,
+                  usb_plug_nose_w, usb_plug_nose_h]);
+    // Non-printed housing/strain-relief clearance: 20 mm straight outside the shell.
+    color([0.1, 0.1, 0.1, 0.55])
+        translate([usb_plug_outer_x, usb_y - usb_plug_body_w/2,
+                   usb_z - usb_plug_body_h/2])
+            cube([usb_plug_len, usb_plug_body_w, usb_plug_body_h]);
 }
 
 module cutaway(on) {
