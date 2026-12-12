@@ -14,7 +14,45 @@ BOM_FIELDS = ("Qty", "Value", "Footprint", "References")
 POS_FIELDS = ("Ref", "Val", "Package", "PosX", "PosY", "Rot", "Side")
 OUT_BOM_FIELDS = ("Designator", "Footprint", "Quantity", "Comment", "LCSC Part #")
 OUT_CPL_FIELDS = ("Designator", "Mid X", "Mid Y", "Rotation", "Layer")
-WIRE_CONNECTORS = {f"J{n}" for n in range(1, 7)}
+WIRE_CONNECTORS = {*(f"J{n}" for n in range(1, 7)), "J8"}
+VERIFIED_PARTS = {
+    # Catalog IDs require exact agreement on reference, value, and footprint.
+    ("C1", "10u", "C_0805_2012Metric_Pad1.18x1.45mm_HandSolder"): "C15850",
+    ("C2", "10u", "C_0805_2012Metric_Pad1.18x1.45mm_HandSolder"): "C15850",
+    ("C3", "22u 10V", "C_1206_3216Metric_Pad1.33x1.80mm_HandSolder"): "C5672",
+    ("C4", "100n", "C_0805_2012Metric_Pad1.18x1.45mm_HandSolder"): "C49678",
+    ("C5", "22u 10V", "C_1206_3216Metric_Pad1.33x1.80mm_HandSolder"): "C5672",
+    ("C7", "100n", "C_0805_2012Metric_Pad1.18x1.45mm_HandSolder"): "C49678",
+    ("C8", "1u", "C_0805_2012Metric_Pad1.18x1.45mm_HandSolder"): "C28323",
+    ("C10", "100n", "C_0805_2012Metric_Pad1.18x1.45mm_HandSolder"): "C49678",
+    ("C11", "100n", "C_0805_2012Metric_Pad1.18x1.45mm_HandSolder"): "C49678",
+    ("J7", "USB-C UPDATE (data only)", "USB_C_Receptacle_HRO_TYPE-C-31-M-12"): "C165948",
+    ("Q3", "AO3401A", "SOT-23"): "C15127",
+    ("R1", "1M", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17514",
+    ("R2", "1M", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17514",
+    ("R3", "10k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17414",
+    ("R4", "10k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17414",
+    ("R5", "10k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17414",
+    ("R13", "10k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17414",
+    ("R10", "100k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C149504",
+    ("R11", "100k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C149504",
+    ("R12", "0R33", "R_1206_3216Metric_Pad1.30x1.75mm_HandSolder"): "C3037440",
+    ("R14", "5.1k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C27834",
+    ("R15", "5.1k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C27834",
+    ("R16", "10k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17414",
+    ("R17", "10k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17414",
+    ("U3", "L9110S", "SOIC-8_3.9x4.9mm_P1.27mm"): "C513306",
+    ("U1", "ESP32-C6-WROOM-1-N8", "ESP32-C6-WROOM-1"): "C5366877",
+    ("U2", "HT7833", "SOT-89-3"): "C50936",
+    ("U7", "USBLC6-2SC6", "SOT-23-6"): "C7519",
+}
+
+
+def verified_part_number(references, value, footprint):
+    numbers = {VERIFIED_PARTS.get((ref, value, footprint), "") for ref in references}
+    if len(numbers) != 1:
+        fail(f"references have conflicting catalog numbers: {references}")
+    return numbers.pop()
 
 
 def fail(message):
@@ -82,8 +120,8 @@ def convert(bom_path, pos_path, out_dir):
                 "Footprint": row["Footprint"],
                 "Quantity": str(len(retained)),
                 "Comment": row["Value"],
-                # The source contains no verified JLC/LCSC catalog numbers.
-                "LCSC Part #": "",
+                "LCSC Part #": verified_part_number(
+                    retained, row["Value"], row["Footprint"]),
             })
 
     positions = {}
@@ -138,9 +176,6 @@ def convert(bom_path, pos_path, out_dir):
     bom_refs = [ref for row in included_bom for ref in row["Designator"].split()]
     if Counter(bom_refs) != Counter(expected):
         fail("BOM reference validation failed")
-    if any(row["LCSC Part #"] for row in included_bom):
-        fail("unverified catalog part number found")
-
     out_dir.mkdir(parents=True, exist_ok=True)
     write_csv(out_dir / "bom.csv", OUT_BOM_FIELDS, included_bom)
     write_csv(out_dir / "cpl.csv", OUT_CPL_FIELDS, cpl_rows)

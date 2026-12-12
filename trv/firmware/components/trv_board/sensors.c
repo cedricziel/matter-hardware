@@ -62,6 +62,8 @@ int battery_read_mv(void)
 #define SHT31_ADDR 0x44
 
 static i2c_master_dev_handle_t s_sht;
+static i2c_master_bus_handle_t s_i2c_bus;
+static i2c_master_dev_handle_t s_oled;
 
 int32_t sht31_hw_init(void)
 {
@@ -73,17 +75,35 @@ int32_t sht31_hw_init(void)
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    i2c_master_bus_handle_t bus;
-    esp_err_t err = i2c_new_master_bus(&bus_cfg, &bus);
+    esp_err_t err = i2c_new_master_bus(&bus_cfg, &s_i2c_bus);
     if (err != ESP_OK) return err;
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = SHT31_ADDR,
         .scl_speed_hz = 100000,
     };
-    err = i2c_master_bus_add_device(bus, &dev_cfg, &s_sht);
+    err = i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_sht);
     if (err != ESP_OK) return err;
-    return i2c_master_probe(bus, SHT31_ADDR, 100);
+    return i2c_master_probe(s_i2c_bus, SHT31_ADDR, 100);
+}
+
+int32_t oled_hw_init(void)
+{
+    if (s_i2c_bus == NULL) return ESP_ERR_INVALID_STATE;
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = 0x3c,
+        .scl_speed_hz = 100000,
+    };
+    esp_err_t err = i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_oled);
+    if (err != ESP_OK) return err;
+    return i2c_master_probe(s_i2c_bus, 0x3c, 100);
+}
+
+int32_t oled_hw_write(const uint8_t *data, size_t len)
+{
+    if (s_oled == NULL) return ESP_ERR_INVALID_STATE;
+    return i2c_master_transmit(s_oled, data, len, 100);
 }
 
 int32_t sht31_hw_write(const uint8_t *data, size_t len)

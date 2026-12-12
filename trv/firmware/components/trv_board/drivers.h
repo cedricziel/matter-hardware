@@ -1,4 +1,4 @@
-// Hardware drivers: SHT31, MAX7219 8x8, battery ADC, valve motor
+// Hardware drivers: SHT31, SSD1306 OLED, battery ADC, valve motor
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,15 +17,12 @@ int battery_read_mv(void);
 esp_err_t sht31_init(void);
 esp_err_t sht31_read(float *temp_c, float *rh);
 
-// ---- MAX7219 8x8 ----
+// ---- SSD1306 128x32 ----
 void display_init(void);
-void display_on(void);                   // powers the rail, initialises the chip
+void display_on(void);
 void display_off(void);
 bool display_is_on(void);
-void display_clear(void);
-void display_number(int value, bool half, int bar);   // two digits, ".5" pixel, bottom bar 0..8
 void display_text(const char *two_chars, int bar);    // two glyphs from the small font
-void display_flush(void);
 
 // ---- valve ----
 typedef enum { VALVE_OK = 0, VALVE_STALL, VALVE_TIMEOUT, VALVE_NOT_HOMED } valve_result_t;

@@ -48,7 +48,9 @@ jobs:
               cargo +nightly-2026-09-10 install ldproxy --locked
               cargo +nightly-2026-09-10 build -Zbuild-std=std,panic_abort --locked --release --target riscv32imac-esp-espidf -p trv-firmware --bin trv-firmware --features espidf-app
               mkdir -p trv/firmware/build
-              esptool.py --chip esp32c6 elf2image --flash_mode dio --flash_size 4MB --flash_freq 80m -o trv/firmware/build/trv.bin target/riscv32imac-esp-espidf/release/trv-firmware'
+              esptool.py --chip esp32c6 elf2image --flash_mode dio --flash_size 8MB --flash_freq 80m -o trv/firmware/build/trv.bin target/riscv32imac-esp-espidf/release/trv-firmware
+              python "$IDF_PATH/components/partition_table/gen_esp32part.py" --offset 0xc000 --flash-size 8MB trv/firmware/partitions.csv trv/firmware/build/expected-partition-table.bin
+              cmp trv/firmware/build/expected-partition-table.bin target/riscv32imac-esp-espidf/release/partition-table.bin'
       - name: Check image fits OTA partitions
         run: |
           python3 - <<'PY'
@@ -56,20 +58,34 @@ jobs:
           from pathlib import Path
 
           partition_table = Path("trv/firmware/partitions.csv")
-          ota_sizes = []
+          ota_partitions = []
+          partition_end = 0
           with partition_table.open(newline="") as file:
               for row in csv.reader(file):
                   if len(row) < 5 or not row[0].strip() or row[0].lstrip().startswith("#"):
                       continue
+                  offset = int(row[3].strip(), 0) if row[3].strip() else None
+                  size = int(row[4].strip(), 0)
+                  if offset is not None:
+                      partition_end = max(partition_end, offset + size)
                   if row[1].strip() == "app" and row[2].strip().startswith("ota_"):
-                      ota_sizes.append(int(row[4].strip(), 0))
+                      ota_partitions.append((row[0].strip(), offset, size))
 
-          if not ota_sizes:
-              raise SystemExit("No OTA app partitions found in partitions.csv")
+          if len(ota_partitions) != 2 or any(offset is None for _, offset, _ in ota_partitions):
+              raise SystemExit(f"Expected two OTA app partitions with explicit offsets, got {ota_partitions}")
+          ota_partitions.sort(key=lambda partition: partition[1])
+          if ota_partitions != [("ota_0", 0x20000, 0x3E0000), ("ota_1", 0x400000, 0x3E0000)]:
+              raise SystemExit(f"Unexpected 8 MB OTA layout: {ota_partitions}")
+          if partition_end > 0x800000:
+              raise SystemExit(f"Partition table extends beyond 8 MB flash: {partition_end:#x}")
+
+          bootloader = Path("target/riscv32imac-esp-espidf/release/bootloader.bin").read_bytes()
+          if len(bootloader) < 4 or bootloader[0] != 0xE9 or bootloader[3] >> 4 != 3:
+              raise SystemExit("Bootloader image header does not declare 8 MB flash")
 
           image = Path("trv/firmware/build/trv.bin")
           image_size = image.stat().st_size
-          partition_size = min(ota_sizes)
+          partition_size = min(size for _, _, size in ota_partitions)
           if image_size > partition_size:
               raise SystemExit(f"{image} is {image_size} bytes, exceeding the {partition_size}-byte OTA partition")
 

@@ -1,3 +1,4 @@
+pub mod buttons;
 pub mod control;
 pub mod display;
 pub mod sht31;

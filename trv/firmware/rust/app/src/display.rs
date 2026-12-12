@@ -1,227 +1,220 @@
-extern "C" {
+use core::ffi::c_char;
+
+unsafe extern "C" {
     fn display_hw_init() -> i32;
-    fn display_hw_get_config(rotation: *mut i32, intensity: *mut i32);
-    fn display_hw_pm_acquire();
-    fn display_hw_pm_release();
-    fn display_hw_enable_rail();
-    fn display_hw_disable_rail();
-    fn display_hw_delay_ms(ms: u32);
-    fn display_hw_send(reg: u8, value: u8);
+    fn display_hw_on();
+    fn display_hw_off();
+    fn display_hw_is_on() -> bool;
+    fn display_hw_command(data: *const u8, len: usize) -> i32;
+    fn display_hw_data(data: *const u8, len: usize) -> i32;
 }
 
 const FONT: &[(u8, [u8; 5])] = &[
-    (b'0', [7, 5, 5, 5, 7]),
-    (b'1', [2, 6, 2, 2, 7]),
-    (b'2', [7, 1, 7, 4, 7]),
-    (b'3', [7, 1, 7, 1, 7]),
-    (b'4', [5, 5, 7, 1, 1]),
-    (b'5', [7, 4, 7, 1, 7]),
-    (b'6', [7, 4, 7, 5, 7]),
-    (b'7', [7, 1, 2, 2, 2]),
-    (b'8', [7, 5, 7, 5, 7]),
-    (b'9', [7, 5, 7, 1, 7]),
-    (b'-', [0, 0, 7, 0, 0]),
-    (b' ', [0, 0, 0, 0, 0]),
-    (b'P', [7, 5, 7, 4, 4]),
-    (b'A', [7, 5, 7, 5, 5]),
-    (b'E', [7, 4, 7, 4, 7]),
-    (b'L', [4, 4, 4, 4, 7]),
-    (b'o', [0, 0, 7, 5, 7]),
-    (b'F', [7, 4, 7, 4, 4]),
-    (b'r', [0, 0, 7, 4, 4]),
-    (b'S', [7, 4, 7, 1, 7]),
-    (b'I', [7, 2, 2, 2, 7]),
-    (b'b', [4, 4, 7, 5, 7]),
-    (b'n', [0, 0, 7, 5, 5]),
-    (b'C', [7, 4, 4, 4, 7]),
-    (b'd', [1, 1, 7, 5, 7]),
+    (b'0', [0x3e, 0x51, 0x49, 0x45, 0x3e]),
+    (b'1', [0, 0x42, 0x7f, 0x40, 0]),
+    (b'2', [0x42, 0x61, 0x51, 0x49, 0x46]),
+    (b'3', [0x21, 0x41, 0x45, 0x4b, 0x31]),
+    (b'4', [0x18, 0x14, 0x12, 0x7f, 0x10]),
+    (b'5', [0x27, 0x45, 0x45, 0x45, 0x39]),
+    (b'6', [0x3c, 0x4a, 0x49, 0x49, 0x30]),
+    (b'7', [1, 0x71, 9, 5, 3]),
+    (b'8', [0x36, 0x49, 0x49, 0x49, 0x36]),
+    (b'9', [6, 0x49, 0x49, 0x29, 0x1e]),
+    (b'A', [0x7e, 0x11, 0x11, 0x11, 0x7e]),
+    (b'B', [0x7f, 0x49, 0x49, 0x49, 0x36]),
+    (b'C', [0x3e, 0x41, 0x41, 0x41, 0x22]),
+    (b'D', [0x7f, 0x41, 0x41, 0x22, 0x1c]),
+    (b'E', [0x7f, 0x49, 0x49, 0x49, 0x41]),
+    (b'F', [0x7f, 9, 9, 9, 1]),
+    (b'H', [0x7f, 8, 8, 8, 0x7f]),
+    (b'I', [0, 0x41, 0x7f, 0x41, 0]),
+    (b'K', [0x7f, 8, 0x14, 0x22, 0x41]),
+    (b'L', [0x7f, 0x40, 0x40, 0x40, 0x40]),
+    (b'N', [0x7f, 0x02, 0x04, 0x08, 0x7f]),
+    (b'O', [0x3e, 0x41, 0x41, 0x41, 0x3e]),
+    (b'P', [0x7f, 9, 9, 9, 6]),
+    (b'R', [0x7f, 9, 0x19, 0x29, 0x46]),
+    (b'S', [0x46, 0x49, 0x49, 0x49, 0x31]),
+    (b'T', [1, 1, 0x7f, 1, 1]),
+    (b'V', [0x1f, 0x20, 0x40, 0x20, 0x1f]),
+    (b' ', [0; 5]),
+    (b'-', [8, 8, 8, 8, 8]),
+    (b'.', [0, 0x60, 0x60, 0, 0]),
+    (b'%', [0x63, 0x13, 8, 0x64, 0x63]),
 ];
 
-#[derive(Clone, Copy, Default)]
-struct Framebuffer {
-    rows: [u8; 8],
+#[derive(Clone, Copy)]
+struct Frame {
+    bytes: [u8; 512],
 }
 
-impl Framebuffer {
-    fn clear(&mut self) {
-        self.rows = [0; 8];
-    }
-
-    fn put_glyph(&mut self, character: u8, column: i32) {
-        if let Some((_, rows)) = FONT.iter().find(|(glyph, _)| *glyph == character) {
-            for (row, glyph_row) in rows.iter().enumerate() {
-                self.rows[1 + row] |= glyph_row.wrapping_shl((5 - column) as u32);
-            }
-        }
-    }
-
-    fn put_bar(&mut self, bar: i32) {
-        for column in 0..bar.clamp(0, 8) {
-            self.rows[7] |= 0x80 >> column;
-        }
-    }
-
-    fn render_text(&mut self, chars: [u8; 2], bar: i32) {
-        self.clear();
-        self.put_glyph(chars[0], 0);
-        self.put_glyph(chars[1], 4);
-        self.put_bar(bar);
-    }
-
-    fn render_number(&mut self, mut value: i32, half: bool, bar: i32) {
-        self.clear();
-        if value > 99 {
-            value = 99;
-        }
-        if value >= 10 {
-            self.put_glyph(b'0' + (value / 10) as u8, 0);
-        }
-        self.put_glyph((b'0' as i32 + value % 10) as u8, 4);
-        if half {
-            self.rows[5] |= 0x01;
-        }
-        self.put_bar(bar);
-    }
-
-    fn rotated_row(&self, row: i32, rotation: i32) -> u8 {
-        let mut output = 0;
-        for column in 0..8 {
-            let (mut source_row, mut source_column) = (row, column);
-            for _ in 0..rotation.max(0) {
-                (source_row, source_column) = (7 - source_column, source_row);
-            }
-            if self.rows[source_row as usize] & (0x80 >> source_column) != 0 {
-                output |= 0x80 >> column;
-            }
-        }
-        output
+impl Default for Frame {
+    fn default() -> Self {
+        Self { bytes: [0; 512] }
     }
 }
 
-struct DisplayState {
-    framebuffer: Framebuffer,
-    on: bool,
-    rotation: i32,
-    intensity: i32,
+impl Frame {
+    fn pixel(&mut self, x: usize, y: usize) {
+        if x < 128 && y < 32 {
+            self.bytes[(y / 8) * 128 + x] |= 1 << (y % 8);
+        }
+    }
+    fn glyph(&mut self, x: usize, y: usize, ch: u8) {
+        let bits = FONT
+            .iter()
+            .find(|(c, _)| *c == ch)
+            .map(|(_, b)| *b)
+            .unwrap_or([0; 5]);
+        for (dx, column) in bits.iter().enumerate() {
+            for dy in 0..7 {
+                if column & (1 << dy) != 0 {
+                    self.pixel(x + dx, y + dy);
+                }
+            }
+        }
+    }
+    fn text(&mut self, x: usize, y: usize, value: &str) {
+        for (i, ch) in value.bytes().enumerate() {
+            self.glyph(x + i * 6, y, ch);
+        }
+    }
+    fn status(
+        actual: Option<i32>,
+        target: i32,
+        valve: i32,
+        battery: i32,
+        mode: i32,
+        error: bool,
+    ) -> Self {
+        let mut f = Self::default();
+        if let Some(t) = actual {
+            f.text(
+                0,
+                0,
+                &format!(
+                    "T {}{}.{}",
+                    if t < 0 { "-" } else { "" },
+                    t.abs() / 100,
+                    (t.abs() / 10) % 10
+                ),
+            );
+        } else {
+            f.text(0, 0, "T --.-");
+        }
+        f.text(
+            66,
+            0,
+            &format!("S {}.{}", target / 100, (target % 100) / 10),
+        );
+        if valve >= 0 {
+            f.text(0, 9, &format!("V {}%", valve));
+        } else {
+            f.text(0, 9, "V --%");
+        }
+        if battery > 0 {
+            f.text(
+                66,
+                9,
+                &format!("B {}.{}", battery / 1000, (battery % 1000) / 100),
+            );
+        } else {
+            f.text(66, 9, "B --.-");
+        }
+        f.text(0, 18, if mode == 0 { "OFF" } else { "HEAT" });
+        if error {
+            f.text(66, 18, "ERR");
+        }
+        f
+    }
 }
 
-static mut STATE: DisplayState = DisplayState {
-    framebuffer: Framebuffer { rows: [0; 8] },
-    on: false,
-    rotation: 0,
-    intensity: 0,
-};
+static mut READY: bool = false;
+static mut FRAME: Frame = Frame { bytes: [0; 512] };
 
-unsafe fn send(register: u8, value: u8) {
-    display_hw_send(register, value);
+unsafe fn flush(frame: *const Frame) {
+    if !display_hw_is_on() {
+        return;
+    }
+    let set = [0x21, 0, 127, 0x22, 0, 3];
+    let _ = display_hw_command(set.as_ptr(), set.len());
+    let bytes = core::ptr::addr_of!((*frame).bytes).cast::<u8>();
+    for page in 0..4 {
+        let _ = display_hw_data(bytes.add(page * 128), 128);
+    }
 }
 
 #[no_mangle]
-/// Configures the display GPIO and loads rotation and intensity from board.h.
 pub unsafe extern "C" fn display_init() {
-    let _ = display_hw_init();
-    let state = &mut *core::ptr::addr_of_mut!(STATE);
-    display_hw_get_config(&mut state.rotation, &mut state.intensity);
-    state.framebuffer.clear();
-    state.on = false;
+    READY = display_hw_init() == 0;
 }
-
 #[no_mangle]
-/// Powers the display rail, initializes the MAX7219, and flushes the current framebuffer.
 pub unsafe extern "C" fn display_on() {
-    let state = &mut *core::ptr::addr_of_mut!(STATE);
-    if state.on {
-        return;
+    if READY {
+        display_hw_on();
     }
-    display_hw_pm_acquire();
-    display_hw_enable_rail();
-    display_hw_delay_ms(30);
-    send(0x0F, 0x00);
-    send(0x09, 0x00);
-    send(0x0B, 0x07);
-    send(0x0A, state.intensity as u8);
-    for row in 1..=8 {
-        send(row, 0);
-    }
-    send(0x0C, 0x01);
-    state.on = true;
 }
-
 #[no_mangle]
-/// Shuts down the MAX7219 and powers off its rail.
 pub unsafe extern "C" fn display_off() {
-    let state = &mut *core::ptr::addr_of_mut!(STATE);
-    if !state.on {
-        return;
+    if READY {
+        display_hw_off();
     }
-    send(0x0C, 0x00);
-    display_hw_disable_rail();
-    state.on = false;
-    display_hw_pm_release();
 }
-
 #[no_mangle]
 pub unsafe extern "C" fn display_is_on() -> bool {
-    (*core::ptr::addr_of!(STATE)).on
+    READY && display_hw_is_on()
 }
-
 #[no_mangle]
-pub unsafe extern "C" fn display_clear() {
-    (*core::ptr::addr_of_mut!(STATE)).framebuffer.clear();
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn display_text(two_chars: *const core::ffi::c_char, bar: i32) {
-    let chars = [*two_chars as u8, *two_chars.add(1) as u8];
-    (*core::ptr::addr_of_mut!(STATE))
-        .framebuffer
-        .render_text(chars, bar);
-    display_flush();
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn display_number(value: i32, half: bool, bar: i32) {
-    (*core::ptr::addr_of_mut!(STATE))
-        .framebuffer
-        .render_number(value, half, bar);
-    display_flush();
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn display_flush() {
-    let state = &mut *core::ptr::addr_of_mut!(STATE);
-    if !state.on {
+pub unsafe extern "C" fn display_text(text: *const c_char, _bar: i32) {
+    if !READY || text.is_null() {
         return;
     }
-    for row in 0..8 {
-        send(
-            1 + row as u8,
-            state.framebuffer.rotated_row(row, state.rotation),
-        );
+    let mut frame = Frame::default();
+    let mut bytes = Vec::new();
+    let mut p = text.cast::<u8>();
+    while *p != 0 && bytes.len() < 20 {
+        bytes.push((*p).to_ascii_uppercase());
+        p = p.add(1);
     }
+    frame.text(4, 12, core::str::from_utf8(&bytes).unwrap_or(" "));
+    FRAME = frame;
+    flush(core::ptr::addr_of!(FRAME));
+}
+#[no_mangle]
+pub unsafe extern "C" fn display_show_status(
+    actual: i32,
+    setpoint: i32,
+    position: i32,
+    battery: i32,
+    mode: i32,
+    error: bool,
+) {
+    if !READY {
+        return;
+    }
+    FRAME = Frame::status(
+        (actual > -9000).then_some(actual),
+        setpoint,
+        position,
+        battery,
+        mode,
+        error,
+    );
+    flush(core::ptr::addr_of!(FRAME));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Framebuffer;
-
+    use super::Frame;
     #[test]
-    fn glyph_and_bar_render_at_expected_columns() {
-        let mut framebuffer = Framebuffer::default();
-        framebuffer.render_text(*b"1E", 3);
-        assert_eq!(framebuffer.rows[1], 0x40 | 0x0e);
-        assert_eq!(framebuffer.rows[2], 0xc0 | 0x08);
-        assert_eq!(framebuffer.rows[7], 0xe0);
+    fn status_layout_contains_data_for_temperature_target_valve_and_battery() {
+        let f = Frame::status(Some(2050), 2100, 45, 4100, 4, false);
+        assert!(f.bytes.iter().any(|b| *b != 0));
+        assert_ne!(&f.bytes[0..128], &f.bytes[128..256]);
+        assert_ne!(&f.bytes[128..256], &f.bytes[256..384]);
     }
-
     #[test]
-    fn numeric_half_marker_and_rotation_are_preserved() {
-        let mut framebuffer = Framebuffer::default();
-        framebuffer.render_number(5, true, 0);
-        assert_eq!(framebuffer.rows[5] & 0x01, 0x01);
-        framebuffer.clear();
-        framebuffer.rows[0] = 0x80;
-        assert_eq!(framebuffer.rotated_row(0, 1), 0x01);
-        assert_eq!(framebuffer.rotated_row(0, 0), 0x80);
+    fn missing_temperature_and_valve_render_without_panicking() {
+        let _ = Frame::status(None, 2100, -1, 0, 0, true);
     }
 }

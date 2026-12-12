@@ -5,25 +5,6 @@ use crate::{CONFIG, MIN_MOVE_PCT};
 pub const MODE_OFF: u8 = 0;
 pub const MODE_HEAT: u8 = 4;
 
-pub fn show_setpoint(setpoint: i16, mode: u8, error: bool) {
-    unsafe {
-        crate::display::display_on();
-        let opening = crate::valve::valve_get_open();
-        let bar = if opening < 0 {
-            0
-        } else {
-            (opening * 8 + 50) / 100
-        };
-        if !crate::valve::valve_is_homed() {
-            crate::display::display_text(if error { c"E2" } else { c"In" }.as_ptr(), 0);
-        } else if mode == MODE_OFF {
-            crate::display::display_text(c"--".as_ptr(), bar);
-        } else {
-            crate::display::display_number(setpoint as i32 / 100, setpoint % 100 >= 50, bar);
-        }
-    }
-}
-
 pub fn show_text(text: &'static core::ffi::CStr) {
     unsafe {
         crate::display::display_on();
