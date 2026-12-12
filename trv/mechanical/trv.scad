@@ -26,14 +26,22 @@ pcb_t       = 1.6;
 pcb_r       = 28;
 pcb_mount_r = 24;      // M3 screws at 210 and 330 deg
 
-// ---- display (MAX7219 8x8 module, e.g. FC-16 single module) -----------------------
-disp_w      = 32.5;    // module is square; measure yours
-disp_t      = 13.5;    // LED face to the tallest part on the back
-disp_gap    = 2.0;     // foam / wiring space between PCB and module
-z_disp0     = z_pcb + pcb_t + disp_gap;
-z_face      = z_disp0 + disp_t;      // front of bezel = LED face
-face_t      = 0.8;     // shell front (touch works through this)
-window_t    = 0.6;     // thinner over the LEDs
+// ---- display and controls -----------------------------------------------------------
+oled_w      = 38.0;    // common 0.91 in SSD1306 module outline
+oled_h      = 12.0;
+oled_t      = 4.5;     // board plus rear components, wired without tall header pins
+oled_view_w = 28.0;    // exposes the full 22.4 x 5.6 mm active area
+oled_view_h = 8.0;
+z_face      = 97.1;    // preserve the existing shell, sensor, and USB axial position
+oled_gap    = z_face - oled_t - 0.8 - (z_pcb + pcb_t); // harness room above the main PCB
+z_oled_back = z_pcb + pcb_t + oled_gap;
+switch_w    = 6.0;     // through-hole tactile switch body
+switch_h    = 5.0;
+switch_x    = [-13.0, 13.0];
+switch_y    = -15.0;
+switch_pocket_clear = 0.5;
+switch_bore = 8.0;
+face_t      = 0.8;     // shell front wall thickness
 z_end       = z_face + 0.1 + face_t;
 
 // ---- valve interface: M30 x 1.5 (Heimeier and most others) -----------------------
@@ -98,8 +106,6 @@ twist        = 25;     // degrees to lock
 
 // ---- bezel ---------------------------------------------------------------------------
 plate_t      = 2.0;
-frame_wall   = 1.6;
-frame_z0     = 88;
 leg_d        = 7.5;
 sht_w        = 14.0;   // SHT31 breakout pocket (board stands on its long edge)
 sht_t        = 3.6;
@@ -264,9 +270,13 @@ module shell() {
     difference() {
         translate([0, 0, z_body0]) cylinder(r = od/2, h = z_end - z_body0);
         translate([0, 0, z_body0 - eps]) cylinder(r = r_shell_i, h = z_end - face_t - z_body0 + eps);
-        // thinner window over the LED matrix
-        translate([-(disp_w + 1)/2, -(disp_w + 1)/2, z_end - face_t - eps])
-            cube([disp_w + 1, disp_w + 1, face_t - window_t + eps]);
+        // OLED view window, centered on the module
+        translate([-oled_view_w/2, -oled_view_h/2, z_end - face_t - eps])
+            cube([oled_view_w, oled_view_h, face_t + eps]);
+        // tactile switch access holes. The switch caps sit just behind the face.
+        for (x = switch_x)
+            translate([x, switch_y, z_end - face_t - eps])
+                cylinder(d = switch_bore, h = face_t + eps);
         // bayonet: axial entry, then twist counter-clockwise (seen from the front)
         r_g = r_ch + lug_h + fit;
         for (a = lug_a) {
@@ -291,12 +301,10 @@ module shell() {
                     square([usb_relief_outer - usb_relief_inner, usb_relief_z1 - usb_relief_lock_z0]);
         translate([r_shell_i - 3, usb_y - usb_open_w/2, usb_z - usb_open_h/2])
             cube([wall + 6, usb_open_w, usb_open_h]);
-        // engraved touch icons on the front: "-" left, "+" right, ring on top
-        translate([0, 0, z_end - 0.2]) linear_extrude(1) {
-            translate([-25.2, -0.6]) square([5, 1.2]);
-            translate([20.2, -0.6]) square([5, 1.2]);
-            translate([22.1, -2.5]) square([1.2, 5]);
-            translate([0, 22.7]) difference() { circle(d = 5); circle(d = 2.8); }
+        // simple setpoint labels under the two buttons
+        translate([0, 0, z_end - 0.3]) linear_extrude(0.5) {
+            translate([switch_x[0], switch_y - 6.0]) text("-", size = 3.2, halign = "center", valign = "center");
+            translate([switch_x[1], switch_y - 6.0]) text("+", size = 3.2, halign = "center", valign = "center");
         }
     }
     // detent bumps so the shell does not untwist by itself
@@ -307,14 +315,21 @@ module shell() {
 module bezel() {
     z_plate = z_face - plate_t;
     z_leg0  = z_pcb + pcb_t;
-    win     = disp_w + 0.5;
+    oled_clear_w = oled_w + 0.5;
+    oled_clear_h = oled_h + 0.5;
+    oled_carrier_w = oled_w + 3.0;
+    oled_carrier_h = oled_h + 3.0;
+    oled_lip_z = z_face - 0.8;
+    oled_back_z = z_oled_back;
+    switch_cap_z = z_face - 0.3;
+    switch_body_bottom_z = switch_cap_z - switch_h;
     difference() {
         union() {
             translate([0, 0, z_plate]) cylinder(r = r_ch, h = plate_t);
-            // frame that centres the display module
+            // shallow carrier around the OLED board, open from the back for wiring
             intersection() {
-                translate([-(win/2 + frame_wall), -(win/2 + frame_wall), frame_z0])
-                    cube([win + 2*frame_wall, win + 2*frame_wall, z_plate - frame_z0 + eps]);
+                translate([-oled_carrier_w/2, -oled_carrier_h/2, oled_back_z])
+                    cube([oled_carrier_w, oled_carrier_h, oled_lip_z - oled_back_z]);
                 cylinder(r = r_ch, h = 200);
             }
             // legs: two screw legs and one rest over the antenna end
@@ -327,8 +342,28 @@ module bezel() {
             // SHT31 holder
             translate([-sht_w/2 - 1.2, sht_y - sht_t/2 - 1.2, z_plate - sht_depth - 1.2])
                 cube([sht_w + 2.4, sht_t + 2.4, sht_depth + 1.2 + eps]);
+            // broad switch bosses carry button loads into the bezel plate
+            for (x = switch_x)
+                translate([x - 4.3, switch_y - 4.3, switch_body_bottom_z - 1.6])
+                    cube([8.6, 8.6, z_plate - switch_body_bottom_z + 1.6]);
         }
-        translate([-win/2, -win/2, frame_z0 - eps]) cube([win, win, 100]);
+        // module cavity from the rear; a 0.8 mm front lip captures the board edges.
+        translate([-oled_clear_w/2, -oled_clear_h/2, oled_back_z - 0.2])
+            cube([oled_clear_w, oled_clear_h, oled_lip_z - oled_back_z + 0.2]);
+        translate([-oled_view_w/2 - 0.2, -oled_view_h/2 - 0.2, oled_lip_z - eps])
+            cube([oled_view_w + 0.4, oled_view_h + 0.4, plate_t + 2*eps]);
+        // Switches insert from the front and press against each boss's rear floor.
+        for (x = switch_x) {
+            translate([x - (switch_w + switch_pocket_clear)/2,
+                       switch_y - (switch_w + switch_pocket_clear)/2,
+                       switch_body_bottom_z])
+                cube([switch_w + switch_pocket_clear, switch_w + switch_pocket_clear,
+                      z_face - switch_body_bottom_z + eps]);
+            // Lead wells follow 6.5 x 4.5 mm pitch through the full insertion path and floor.
+            for (px = [-3.25, 3.25], py = [-2.25, 2.25])
+                translate([x + px, switch_y + py, switch_body_bottom_z - 1.7])
+                    cylinder(d = 1.3, h = z_face - switch_body_bottom_z + 1.8);
+        }
         for (a = [210, 330]) rot(a) translate([pcb_mount_r, 0, 0]) {
             cylinder(d = m3_clear, h = 200);
             translate([0, 0, z_face - 3.2]) cylinder(d = 6.2, h = 10);
@@ -337,22 +372,15 @@ module bezel() {
         translate([-sht_w/2, sht_y - sht_t/2, z_plate - sht_depth]) cube([sht_w, sht_t, 100]);
         translate([-sht_w/2 + 2, sht_y - sht_t/2 - 2, z_plate - sht_depth + 2])
             cube([sht_w - 4, 3, sht_depth - 4]);
-        // seats for the copper-tape electrodes (0.2 deep) and slots for the tails
-        translate([0, 0, z_face - 0.2]) linear_extrude(1) intersection() {
-            circle(r = r_ch - 1.2);
-            union() {
-                translate([-r_ch, -7]) square([r_ch - win/2 - 2.6, 20]);
-                translate([win/2 + 2.6, -7]) square([r_ch, 20]);
-                translate([-10, win/2 + 2.6]) square([20, r_ch]);
-            }
-        }
-        for (s = [-1, 1]) translate([s*(win/2 + 3.6) - 0.6, 0, z_plate - eps]) cube([1.2, 6, plate_t + 1]);
-        translate([-3, win/2 + 3.0, z_plate - eps]) cube([6, 1.2, plate_t + 1]);
+        // cable tie slot above the OLED carrier for the display lead
+        translate([-2.0, oled_carrier_h/2 + 0.6, oled_back_z - 0.2]) cube([4.0, 1.0, 2.0]);
     }
 }
 
 // ---- non-printed reference geometry (assembly view only) --------------------------------
 module mock() {
+    switch_cap_z = z_face - 0.3;
+    switch_body_bottom_z = switch_cap_z - switch_h;
     color("silver") for (a = bay_a) rot(a) translate([bay_r, 0, z_bay0 + 3.5]) cylinder(d = 14.5, h = 50.5);
     color("dimgray") translate([-6, -5, z_bulk0 + bulk_t]) cube([12, 10, 24]);
     color("goldenrod") translate([0, 0, 19.5]) cylinder(d = 4, h = z_bulk0 + bulk_t - 19.5);
@@ -362,7 +390,8 @@ module mock() {
         for (a = [210, 330]) rot(a) translate([pcb_mount_r, 0, -1]) cylinder(d = 3.2, h = 5);
     }
     color("darkgreen") translate([-9, 0, z_pcb - 3.1]) cube([18, 25.5, 3.1]);
-    color("firebrick") translate([-disp_w/2, -disp_w/2, z_disp0]) cube([disp_w, disp_w, disp_t]);
+    color("firebrick") translate([-oled_w/2, -oled_h/2, z_oled_back]) cube([oled_w, oled_h, oled_t]);
+    for (x = switch_x) color("dimgray") translate([x - switch_w/2, switch_y - switch_w/2, switch_body_bottom_z]) cube([switch_w, switch_w, switch_h]);
     // Simplified HRO connector envelope below the PCB's battery-facing component side.
     color("dimgray")
         translate([usb_body_x0, usb_y - usb_body_w/2, usb_body_z0])
