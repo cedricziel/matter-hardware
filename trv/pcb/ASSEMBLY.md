@@ -12,11 +12,22 @@ references, exact BOM/POS value and footprint agreement, numeric placement
 data, and identical included reference sets. BOM references are grouped by
 their source value and footprint; CPL has one row per reference.
 
-It omits DNP items, J1–J6 wiring pads/connectors, test points, and hole
+It omits DNP items, J1–J6 and J8 wiring pads/connectors, test points, and hole
 footprints. J7, the USB-C receptacle, remains included. BOM values and
-footprint names are copied verbatim from the source CSVs. The source does not
-provide verified JLCPCB/LCSC catalog numbers, so `LCSC Part #` is blank for
-manual selection in JLCPCB after upload; no catalog IDs are inferred.
+footprint names are copied verbatim from the source CSVs. Verified catalog
+numbers are added only for exact reference, value, and footprint combinations
+listed in `jlcpcb_assembly.py`; other part numbers remain blank for manual
+matching.
+
+## Board wiring
+
+- J3 connects the SHT31 temperature sensor with `GND`, `3V3`, `SDA`, `SCL`.
+- J4 connects the SSD1306 OLED with `GND`, `3V3`, `SCL`, `SDA`. It shares the
+  SHT31 I²C bus.
+- J8 connects two normally open momentary switches. Wire the minus switch
+  between J8 pin 1 (`BUTTON_MINUS`) and pin 2 (`GND`). Wire the plus switch
+  between pin 3 (`BUTTON_PLUS`) and pin 2. The board supplies 10 kΩ pull-ups.
+  The switch contacts should be open at rest.
 
 Coordinates and rotations are passed through from `trv-pos.csv`: its
 coordinates are millimetres, and its positive rotations are counter-clockwise.

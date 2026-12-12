@@ -30,7 +30,6 @@ R0805 = ("Resistor_SMD", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder")
 R1206 = ("Resistor_SMD", "R_1206_3216Metric_Pad1.30x1.75mm_HandSolder")
 C0805 = ("Capacitor_SMD", "C_0805_2012Metric_Pad1.18x1.45mm_HandSolder")
 C1206 = ("Capacitor_SMD", "C_1206_3216Metric_Pad1.33x1.80mm_HandSolder")
-CTAN = ("Capacitor_Tantalum_SMD", "CP_EIA-7343-31_Kemet-D_Pad2.25x2.55mm_HandSolder")
 SOT23 = ("Package_TO_SOT_SMD", "SOT-23")
 SOT236 = ("Package_TO_SOT_SMD", "SOT-23-6")
 SOT89 = ("Package_TO_SOT_SMD", "SOT-89-3")
@@ -49,10 +48,9 @@ PARTS = {
     # ---- MCU -------------------------------------------------------------
     "U1": ((ESP_LIB, "ESP32-C6-WROOM-1"), "ESP32-C6-WROOM-1-N4", 0, -9.75, 0, {
         "1": "GND", "2": "+3V3", "3": "EN",
-        "4": "T_MINUS", "5": "T_PLUS", "6": "T_MODE", "7": "ENC_PWR",
+        "4": "BUTTON_MINUS", "5": "BUTTON_PLUS", "6": "IO6", "7": "ENC_PWR",
         "8": "ENC_A", "9": "ENC_B", "10": "IO8", "11": "MOT_IA", "12": "MOT_IB",
-        "15": "IO9", "16": "DISP_CLK", "17": "DISP_DIN", "18": "DISP_CS",
-        "19": "DISP_EN", "20": "SDA", "21": "SCL",
+        "15": "IO9", "20": "SDA", "21": "SCL",
         "24": "RXD", "25": "TXD", "26": "ISENSE", "27": "VBAT_SENSE",
         "13": "USB_DM_MCU", "14": "USB_DP_MCU", "28": "GND", "29": "GND"}),
     "R3": (R0805, "10k", -7.5, 3.0, 0, {"1": "+3V3", "2": "EN"}),
@@ -82,24 +80,17 @@ PARTS = {
     "U2": (SOT89, "HT7833", 14.6, -9.6, 0, {"1": "GND", "2": "VBAT", "3": "+3V3"}),
     "C1": (C0805, "10u", 19.6, -9.6, 90, {"1": "VBAT", "2": "GND"}),
     "C2": (C0805, "10u", 22.4, -9.6, 90, {"1": "+3V3", "2": "GND"}),
-    "C3": (CTAN, "220u 6.3V", 15.0, -3.6, 0, {"1": "+3V3", "2": "GND"}),
+    "C3": (C1206, "22u 10V", -17.5, -13.6, 90, {"1": "+3V3", "2": "GND"}),
     "R1": (R0805, "1M", 13.4, 2.2, 0, {"1": "VBAT", "2": "VBAT_SENSE"}),
     "R2": (R0805, "1M", 17.5, 2.2, 0, {"1": "VBAT_SENSE", "2": "GND"}),
     "C7": (C0805, "100n", 14.0, 6.5, 0, {"1": "VBAT_SENSE", "2": "GND"}),
 
-    # ---- touch (3x TTP223, copper-tape electrodes on wires) ---------------
-    "U4": (SOT236, "TTP223-BA6", -12.9, -15.0, 0, {"1": "T_MINUS", "2": "GND", "3": "TS_MINUS", "5": "+3V3"}),
-    "C12": (C0805, "100n", -16.2, -15.0, 90, {"1": "+3V3", "2": "GND"}),
-    "C15": (C0805, "DNP (0-47p)", -18.5, -15.0, 90, {"1": "TS_MINUS", "2": "GND"}),
-    "TP1": (PAD, "TOUCH -", -21.4, -15.0, 0, {"1": "TS_MINUS"}),
-    "U5": (SOT236, "TTP223-BA6", -12.9, -8.5, 0, {"1": "T_PLUS", "2": "GND", "3": "TS_PLUS", "5": "+3V3"}),
-    "C13": (C0805, "100n", -16.2, -8.5, 90, {"1": "+3V3", "2": "GND"}),
-    "C16": (C0805, "DNP (0-47p)", -18.5, -8.5, 90, {"1": "TS_PLUS", "2": "GND"}),
-    "TP2": (PAD, "TOUCH +", -21.6, -8.5, 0, {"1": "TS_PLUS"}),
-    "U6": (SOT236, "TTP223-BA6", -12.9, -2.0, 0, {"1": "T_MODE", "2": "GND", "3": "TS_MODE", "5": "+3V3"}),
-    "C14": (C0805, "100n", -16.2, -2.0, 90, {"1": "+3V3", "2": "GND"}),
-    "C17": (C0805, "DNP (0-47p)", -18.5, -2.0, 90, {"1": "TS_MODE", "2": "GND"}),
-    "TP3": (PAD, "TOUCH M", -21.6, -2.0, 0, {"1": "TS_MODE"}),
+    # ---- external two-button controls -----------------------------------
+    # Normally-open momentary switches connect each input to GND.
+    "R16": (R0805, "10k", -12.9, -15.0, 0, {"1": "+3V3", "2": "BUTTON_MINUS"}),
+    "R17": (R0805, "10k", -12.9, -8.5, 0, {"1": "+3V3", "2": "BUTTON_PLUS"}),
+    "J8": (hdr(3), "BUTTONS - GND +", -22.0, -4.0, 90, {
+        "1": "BUTTON_MINUS", "2": "GND", "3": "BUTTON_PLUS"}),
 
     # ---- motor driver + current sense --------------------------------------
     "U3": (SOIC8, "L9110S", -10.0, 13.2, 0, {
@@ -115,14 +106,9 @@ PARTS = {
     "J5": (hdr(6), "MOTOR GND EVCC A B M+ M-", -15.24, 20.4, 90, {
         "1": "GND", "2": "ENC_PWR", "3": "ENC_A", "4": "ENC_B", "5": "MOT_A", "6": "MOT_B"}),
 
-    # ---- display (MAX7219 module on switched battery rail) -----------------
-    "Q1": (SOT23, "AO3401A", 10.0, 12.6, 0, {"1": "DISP_GATE", "2": "VBAT", "3": "VDISP"}),
-    "Q2": (SOT23, "2N7002", 5.6, 12.6, 0, {"1": "DISP_EN", "2": "GND", "3": "DISP_GATE"}),
-    "R8": (R0805, "100k", 13.5, 12.6, 90, {"1": "VBAT", "2": "DISP_GATE"}),
-    "R9": (R0805, "100k", 6.6, 16.6, 0, {"1": "DISP_EN", "2": "GND"}),
-    "C9": (C0805, "1u", 2.0, 12.2, 90, {"1": "VDISP", "2": "GND"}),
-    "J4": (hdr(5), "DISP VCC DIN CS CLK GND", 2.54, 20.4, 90, {
-        "1": "VDISP", "2": "DISP_DIN", "3": "DISP_CS", "4": "DISP_CLK", "5": "GND"}),
+    # ---- I2C OLED display ------------------------------------------------
+    "J4": (hdr(4), "OLED GND 3V3 SCL SDA", 2.54, 20.4, 90, {
+        "1": "GND", "2": "+3V3", "3": "SCL", "4": "SDA"}),
 
     # ---- SHT31 breakout ----------------------------------------------------
     "J3": (hdr(4), "SHT31 GND 3V3 SDA SCL", -3.81, 24.8, 90, {
@@ -136,13 +122,13 @@ PARTS = {
 }
 
 # back-side silkscreen: (text, x, y, rotation)
-BACK_LABELS = [("BAT+", 19.3, -20.0, 0), ("BAT-", 24.2, -14.0, 90),
-               ("T-", -24.0, -15.0, 0), ("T+", -24.2, -8.5, 0), ("TM", -24.6, -2.0, 0),
-               ("TRV main v0.1", 0, -5.0, 0), ("PROG", -10.5, 7.6, 0), ("MOTOR", -8.9, 17.6, 0),
-               ("DISPLAY", 7.6, 17.6, 0), ("SHT31", 0, 27.0, 0)]
+BACK_LABELS = [("BAT+", 15.0, -17.6, 0), ("BAT-", 16.6, -14.0, 0),
+               ("TRV main v0.2", 0, -5.0, 0), ("PROG", -10.5, 7.6, 0), ("MOTOR", -8.9, 14.0, 0),
+               ("SHT31", 0, 27.0, 0)]
 PIN_LABELS = {"J2": ["GND", "3V3", "TX", "RX", "EN", "IO9"],
               "J5": ["GND", "EV", "A", "B", "M+", "M-"],
-              "J4": ["VCC", "DIN", "CS", "CLK", "GND"],
+              "J4": ["GND", "3V3", "SCL", "SDA"],
+              "J8": ["-", "GND", "+"],
               "J3": ["GND", "3V3", "SDA", "SCL"]}
 
 
@@ -209,7 +195,7 @@ def build(edge_r=BOARD_R, pour=True):
         if ref.startswith("H"):
             fp.Reference().SetVisible(False)
 
-    for reference, pad_number in (("C9", "2"), ("J7", "S1")):
+    for reference, pad_number in (("C3", "2"), ("J7", "S1")):
         fp = next(f for f in board.GetFootprints() if f.GetReference() == reference)
         pad = next(p for p in fp.Pads() if p.GetNumber() == pad_number)
         pad.SetZoneConnection(pcbnew.ZONE_CONNECTION_FULL)
@@ -355,6 +341,31 @@ def add_usb_fanouts(board):
         board.Add(via)
 
 
+def add_isense_fanout(board):
+    """Protect a short route from the MCU current-sense pad to a board via."""
+    fp = next(f for f in board.GetFootprints() if f.GetReference() == "U1")
+    pad = next(p for p in fp.Pads() if p.GetNumber() == "26")
+    via_pos = pcbnew.VECTOR2I(pcbnew.FromMM(110.6), pcbnew.FromMM(84.53))
+
+    track = pcbnew.PCB_TRACK(board)
+    track.SetStart(pad.GetPosition())
+    track.SetEnd(via_pos)
+    track.SetWidth(pcbnew.FromMM(0.3))
+    track.SetLayer(pcbnew.F_Cu)
+    track.SetNetCode(pad.GetNetCode())
+    track.SetLocked(True)
+    board.Add(track)
+
+    via = pcbnew.PCB_VIA(board)
+    via.SetPosition(via_pos)
+    via.SetWidth(pcbnew.FromMM(0.7))
+    via.SetDrill(pcbnew.FromMM(0.35))
+    via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+    via.SetNetCode(pad.GetNetCode())
+    via.SetLocked(True)
+    board.Add(via)
+
+
 def deduplicate_dsn_netclasses(dsn, usb_names):
     classes = []
     for match in re.finditer(r"\(class\s+([^\s()]+)", dsn):
@@ -401,10 +412,27 @@ def assign_usb_netclass(board):
         board.FindNet(name).SetNetClass(usb_nc)
 
 
+def protect_isense_fanout(dsn):
+    wire_pattern = (
+        r'\(wire \(path F\.Cu 300\s+108750 -84530\s+110600 -84530\)'
+        r'\(net ISENSE\)\(type fix\)\)'
+    )
+    via_pattern = (
+        r'\(via "Via\[0-1\]_700:350_um"\s+110600 -84530 '
+        r'\(net ISENSE\)\(type fix\)\)'
+    )
+    dsn, wires = re.subn(wire_pattern, lambda match: match.group(0).replace("type fix", "type protect"), dsn)
+    dsn, vias = re.subn(via_pattern, lambda match: match.group(0).replace("type fix", "type protect"), dsn)
+    if wires != 1 or vias != 1:
+        raise ValueError(f"expected one locked ISENSE fanout wire and via, found {wires} and {vias}")
+    return dsn
+
+
 if __name__ == "__main__":
     b = build()
     write_release_artifacts(b)
     add_usb_fanouts(b)
+    add_isense_fanout(b)
     out = os.path.join(HERE, "trv_unrouted.kicad_pcb")
     pcbnew.SaveBoard(out, b)
     b = pcbnew.LoadBoard(out)
@@ -415,6 +443,7 @@ if __name__ == "__main__":
     dsn_board = pcbnew.LoadBoard(tmp)
     assign_usb_netclass(dsn_board)
     add_usb_fanouts(dsn_board)
+    add_isense_fanout(dsn_board)
     dsn_path = os.path.join(HERE, "trv.dsn")
     ok = pcbnew.ExportSpecctraDSN(dsn_board, dsn_path)
     if ok:
@@ -422,6 +451,7 @@ if __name__ == "__main__":
         usb_names = ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
                      "USB_DP_MCU", "USB_DM_MCU")
         dsn = deduplicate_dsn_netclasses(dsn, usb_names)
+        dsn = protect_isense_fanout(dsn)
         open(dsn_path, "w").write(dsn)
     for f in os.listdir(HERE):
         if f.startswith("_dsn_tmp"):
