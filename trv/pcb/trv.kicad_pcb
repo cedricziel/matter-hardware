@@ -1472,7 +1472,7 @@
         (effects (font (size 1 1) (thickness 0.15)))
       (tstamp 9b724c82-dfb4-450d-8fef-2f8fe4de7517)
     )
-    (fp_text value "ESP32-C6-WROOM-1-N4" (at 0 12) (layer "F.Fab")
+    (fp_text value "ESP32-C6-WROOM-1-N8" (at 0 12) (layer "F.Fab")
         (effects (font (size 1 1) (thickness 0.15)))
       (tstamp 695ec6d4-428a-47eb-87d0-fb024012be19)
     )

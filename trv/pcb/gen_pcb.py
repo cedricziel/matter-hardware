@@ -46,7 +46,7 @@ def hdr(n):
 # ref: (footprint, value, x, y, rotation, {pad: net})
 PARTS = {
     # ---- MCU -------------------------------------------------------------
-    "U1": ((ESP_LIB, "ESP32-C6-WROOM-1"), "ESP32-C6-WROOM-1-N4", 0, -9.75, 0, {
+    "U1": ((ESP_LIB, "ESP32-C6-WROOM-1"), "ESP32-C6-WROOM-1-N8", 0, -9.75, 0, {
         "1": "GND", "2": "+3V3", "3": "EN",
         "4": "BUTTON_MINUS", "5": "BUTTON_PLUS", "6": "IO6", "7": "ENC_PWR",
         "8": "ENC_A", "9": "ENC_B", "10": "IO8", "11": "MOT_IA", "12": "MOT_IB",

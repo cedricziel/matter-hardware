@@ -4,7 +4,7 @@
 
 | Qty | Part | Package | Note |
 |---|---|---|---|
-| 1 | ESP32-C6-WROOM-1-N4 | module | PCB antenna version |
+| 1 | ESP32-C6-WROOM-1-N8 | module | PCB antenna version |
 | 1 | HT7833 | SOT-89 | 3.3 V LDO, 500 mA rating, verify headroom under load |
 | 1 | L9110S | SOP-8 | motor H-bridge |
 | 1 | HRO TYPE-C-31-M-12 | USB-C receptacle | data-only update port J7 |

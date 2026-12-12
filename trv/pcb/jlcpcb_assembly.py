@@ -42,7 +42,7 @@ VERIFIED_PARTS = {
     ("R16", "10k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17414",
     ("R17", "10k", "R_0805_2012Metric_Pad1.20x1.40mm_HandSolder"): "C17414",
     ("U3", "L9110S", "SOIC-8_3.9x4.9mm_P1.27mm"): "C513306",
-    ("U1", "ESP32-C6-WROOM-1-N4", "ESP32-C6-WROOM-1"): "C6034714",
+    ("U1", "ESP32-C6-WROOM-1-N8", "ESP32-C6-WROOM-1"): "C5366877",
     ("U2", "HT7833", "SOT-89-3"): "C50936",
     ("U7", "USBLC6-2SC6", "SOT-23-6"): "C7519",
 }
