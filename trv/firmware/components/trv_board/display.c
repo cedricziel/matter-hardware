@@ -1,74 +1,57 @@
-#include "board.h"
-#include "driver/gpio.h"
-#include "esp_err.h"
+#include "drivers.h"
 #include "esp_pm.h"
-#include "esp_rom_sys.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include <string.h>
+#include <stddef.h>
+
+extern int32_t oled_hw_init(void);
+extern int32_t oled_hw_write(const uint8_t *data, size_t len);
 
 static esp_pm_lock_handle_t s_pm;
+static bool s_ready, s_on;
+int32_t display_hw_command(const uint8_t *data, size_t len);
 
 int32_t display_hw_init(void)
 {
-    gpio_config_t io = {
-        .pin_bit_mask = BIT64(PIN_DISP_CLK) | BIT64(PIN_DISP_DIN) | BIT64(PIN_DISP_CS) | BIT64(PIN_DISP_EN),
-        .mode = GPIO_MODE_OUTPUT,
-    };
-    esp_err_t err = gpio_config(&io);
+    esp_err_t err = esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "oled", &s_pm);
     if (err != ESP_OK) return err;
-    gpio_set_level(PIN_DISP_EN, 0);
-    gpio_set_level(PIN_DISP_CLK, 0);
-    gpio_set_level(PIN_DISP_DIN, 0);
-    gpio_set_level(PIN_DISP_CS, 0);
-    return esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "disp", &s_pm);
+    err = oled_hw_init();
+    if (err != ESP_OK) return err;
+    s_ready = true;
+    static const uint8_t init[] = { 0xae, 0xd5, 0x80, 0xa8, 0x1f, 0xd3, 0x00,
+        0x40, 0x8d, 0x14, 0x20, 0x00, 0xa1, 0xc8, 0xda, 0x02, 0x81, 0x55,
+        0xd9, 0xf1, 0xdb, 0x40, 0xa4, 0xa6, 0xae };
+    if (display_hw_command(init, sizeof(init)) != ESP_OK) { s_ready = false; return ESP_FAIL; }
+    return ESP_OK;
 }
 
-void display_hw_get_config(int32_t *rotation, int32_t *intensity)
+void display_hw_on(void)
 {
-    *rotation = TRV_DISP_ROTATION;
-    *intensity = TRV_DISP_INTENSITY;
-}
-
-void display_hw_pm_acquire(void)
-{
+    if (!s_ready || s_on) return;
     esp_pm_lock_acquire(s_pm);
+    uint8_t value = 0xaf; (void)display_hw_command(&value, 1);
+    s_on = true;
 }
 
-void display_hw_pm_release(void)
+void display_hw_off(void)
 {
+    if (!s_ready || !s_on) return;
+    uint8_t value = 0xae; (void)display_hw_command(&value, 1);
+    s_on = false;
     esp_pm_lock_release(s_pm);
 }
 
-void display_hw_enable_rail(void)
+bool display_hw_is_on(void) { return s_on; }
+
+int32_t display_hw_command(const uint8_t *data, size_t len)
 {
-    gpio_set_level(PIN_DISP_CS, 1);
-    gpio_set_level(PIN_DISP_EN, 1);
+    if (!s_ready || len > 128) return -1;
+    uint8_t packet[129]; packet[0] = 0x00; memcpy(packet + 1, data, len);
+    return oled_hw_write(packet, len + 1);
 }
 
-void display_hw_disable_rail(void)
+int32_t display_hw_data(const uint8_t *data, size_t len)
 {
-    gpio_set_level(PIN_DISP_EN, 0);
-    gpio_set_level(PIN_DISP_CS, 0);
-    gpio_set_level(PIN_DISP_DIN, 0);
-    gpio_set_level(PIN_DISP_CLK, 0);
-}
-
-void display_hw_delay_ms(uint32_t ms)
-{
-    vTaskDelay(pdMS_TO_TICKS(ms));
-}
-
-void display_hw_send(uint8_t reg, uint8_t val)
-{
-    uint16_t word = ((uint16_t)reg << 8) | val;
-    gpio_set_level(PIN_DISP_CS, 0);
-    for (int bit = 15; bit >= 0; bit--) {
-        gpio_set_level(PIN_DISP_DIN, (word >> bit) & 1);
-        esp_rom_delay_us(2);
-        gpio_set_level(PIN_DISP_CLK, 1);
-        esp_rom_delay_us(2);
-        gpio_set_level(PIN_DISP_CLK, 0);
-    }
-    gpio_set_level(PIN_DISP_CS, 1);
-    esp_rom_delay_us(2);
+    if (!s_ready || len > 128) return -1;
+    uint8_t packet[129]; packet[0] = 0x40; memcpy(packet + 1, data, len);
+    return oled_hw_write(packet, len + 1);
 }

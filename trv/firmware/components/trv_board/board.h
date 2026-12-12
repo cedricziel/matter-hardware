@@ -1,4 +1,4 @@
-// Pin map and tunables for the TRV main board v0.1 (ESP32-C6-WROOM-1)
+// Pin map and tunables for the TRV main board v0.2 (ESP32-C6-WROOM-1)
 #pragma once
 #include "driver/gpio.h"
 
@@ -7,16 +7,11 @@
 #define PIN_ENC_B        GPIO_NUM_1
 #define PIN_VBAT_SENSE   GPIO_NUM_2      // ADC1_CH2, VBAT / 2
 #define PIN_ISENSE       GPIO_NUM_3      // ADC1_CH3, motor current over 0.33 ohm
-#define PIN_TOUCH_MINUS  GPIO_NUM_4      // TTP223 outputs, active high, LP pads (wake)
-#define PIN_TOUCH_PLUS   GPIO_NUM_5
-#define PIN_TOUCH_MODE   GPIO_NUM_6
+#define PIN_BUTTON_MINUS GPIO_NUM_4      // momentary switches to GND, internal pull-ups
+#define PIN_BUTTON_PLUS  GPIO_NUM_5
 #define PIN_ENC_PWR      GPIO_NUM_7      // powers the hall encoder only while moving
 #define PIN_MOT_IA       GPIO_NUM_10     // L9110S
 #define PIN_MOT_IB       GPIO_NUM_11
-#define PIN_DISP_CLK     GPIO_NUM_18     // MAX7219, bit-banged
-#define PIN_DISP_DIN     GPIO_NUM_19
-#define PIN_DISP_CS      GPIO_NUM_20
-#define PIN_DISP_EN      GPIO_NUM_21     // high = display rail on
 #define PIN_SDA          GPIO_NUM_22     // SHT31
 #define PIN_SCL          GPIO_NUM_23
 
@@ -40,6 +35,3 @@
 #define TRV_MOVE_TIMEOUT_MS    45000
 
 // ---- control ------------------------------------------------------------------
-// ---- display ---------------------------------------------------------------------
-#define TRV_DISP_ROTATION      0         // 0..3 quarter turns, depends on how the module is mounted
-#define TRV_DISP_INTENSITY     2         // 0..15

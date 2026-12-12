@@ -15,7 +15,6 @@
 #include "freertos/FreeRTOS.h"
 
 static const char *TAG = "trv_board";
-
 static esp_err_t init_nvs(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -26,51 +25,30 @@ static esp_err_t init_nvs(void)
     return err;
 }
 
-static void touch_cb(void *handle, void *user_data)
+static void button_cb(void *handle, void *user_data)
 {
     (void)handle;
     trv_board_on_touch((int32_t)(intptr_t)user_data);
 }
 
-static esp_err_t init_touch(void)
+static esp_err_t init_buttons(void)
 {
-    const struct {
-        gpio_num_t pin;
-        trv_touch_event_t event;
-        bool mode;
-    } keys[] = {
-        { PIN_TOUCH_MINUS, TRV_TOUCH_MINUS, false },
-        { PIN_TOUCH_PLUS, TRV_TOUCH_PLUS, false },
-        { PIN_TOUCH_MODE, TRV_TOUCH_MODE, true },
+    const struct { gpio_num_t pin; int down; int up; } buttons[] = {
+        { PIN_BUTTON_MINUS, TRV_BUTTON_MINUS_DOWN, TRV_BUTTON_MINUS_UP },
+        { PIN_BUTTON_PLUS, TRV_BUTTON_PLUS_DOWN, TRV_BUTTON_PLUS_UP },
     };
-
-    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
-        button_config_t button = {0};
-        button.long_press_time = keys[i].mode ? 8000 : 700;
-        button.short_press_time = 120;
-        button_gpio_config_t gpio = {0};
-        gpio.gpio_num = keys[i].pin;
-        gpio.active_level = 1;
-        gpio.enable_power_save = true;
-        gpio.disable_pull = true;
-
+    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+        button_config_t config = { .long_press_time = 8000, .short_press_time = 30 };
+        button_gpio_config_t gpio = {
+            .gpio_num = buttons[i].pin, .active_level = 0,
+            .enable_power_save = true, .disable_pull = false,
+        };
         button_handle_t handle = NULL;
-        ESP_RETURN_ON_ERROR(iot_button_new_gpio_device(&button, &gpio, &handle), TAG, "create touch button");
-        if (keys[i].mode) {
-            ESP_RETURN_ON_ERROR(iot_button_register_cb(handle, BUTTON_SINGLE_CLICK, NULL, touch_cb,
-                                                        (void *)(intptr_t)TRV_TOUCH_MODE), TAG,
-                                "register mode touch");
-            ESP_RETURN_ON_ERROR(iot_button_register_cb(handle, BUTTON_LONG_PRESS_START, NULL, touch_cb,
-                                                        (void *)(intptr_t)TRV_TOUCH_FACTORY_RESET), TAG,
-                                "register reset touch");
-        } else {
-            ESP_RETURN_ON_ERROR(iot_button_register_cb(handle, BUTTON_PRESS_DOWN, NULL, touch_cb,
-                                                        (void *)(intptr_t)keys[i].event), TAG,
-                                "register touch press");
-            ESP_RETURN_ON_ERROR(iot_button_register_cb(handle, BUTTON_LONG_PRESS_HOLD, NULL, touch_cb,
-                                                        (void *)(intptr_t)keys[i].event), TAG,
-                                "register touch hold");
-        }
+        ESP_RETURN_ON_ERROR(iot_button_new_gpio_device(&config, &gpio, &handle), TAG, "create button");
+        ESP_RETURN_ON_ERROR(iot_button_register_cb(handle, BUTTON_PRESS_DOWN, NULL, button_cb,
+            (void *)(intptr_t)buttons[i].down), TAG, "button down callback");
+        ESP_RETURN_ON_ERROR(iot_button_register_cb(handle, BUTTON_PRESS_UP, NULL, button_cb,
+            (void *)(intptr_t)buttons[i].up), TAG, "button up callback");
     }
     return ESP_OK;
 }
@@ -88,7 +66,6 @@ int32_t trv_board_init(void)
     err = esp_pm_configure(&pm_config);
     if (err != ESP_OK) return err;
 
-    display_init();
     err = adc_init();
     if (err != ESP_OK) return err;
     err = valve_init();
@@ -97,5 +74,6 @@ int32_t trv_board_init(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "SHT31 unavailable (%s)", esp_err_to_name(err));
     }
-    return init_touch();
+    display_init();
+    return init_buttons();
 }

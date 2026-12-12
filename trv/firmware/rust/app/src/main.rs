@@ -111,6 +111,7 @@ mod example {
     use firmware_base::{battery_level, battery_percent, Regulator};
     use futures::future::Either as FuturesEither;
     use rs_matter_espidf::matter::tlv::FromTLV;
+    use trv_firmware::buttons::{ButtonAction, ButtonEvent, ButtonGestures};
     use trv_firmware::control;
     use trv_firmware::{
         BATTERY_CRIT_MV, BATTERY_EMPTY_MV, BATTERY_FULL_MV, BATTERY_WARN_MV, DEFAULT_SETPOINT,
@@ -131,7 +132,7 @@ mod example {
 
     #[no_mangle]
     pub extern "C" fn trv_board_on_touch(event: i32) {
-        if !(EV_TOUCH_MINUS..=EV_FACTORY_RESET).contains(&event) {
+        if !(EV_TOUCH_MINUS..=EV_BUTTON_PLUS_UP).contains(&event) {
             return;
         }
         let Some(sender) = TOUCH_EVENTS.get() else {
@@ -150,6 +151,11 @@ mod example {
     const EV_TOUCH_PLUS: i32 = 1;
     const EV_TOUCH_MODE: i32 = 2;
     const EV_FACTORY_RESET: i32 = 3;
+    const EV_BUTTON_WAKE: i32 = 4;
+    const EV_BUTTON_MINUS_DOWN: i32 = 5;
+    const EV_BUTTON_MINUS_UP: i32 = 6;
+    const EV_BUTTON_PLUS_DOWN: i32 = 7;
+    const EV_BUTTON_PLUS_UP: i32 = 8;
     const EVENT_CHANNEL_DEPTH: usize = 16;
 
     const STACK_SIZE: usize = 12 * 1024;
@@ -504,6 +510,7 @@ mod example {
         let mut last_step = Instant::now() - Duration::from_secs(1);
         let mut samples = 0u32;
         let mut valve_error = false;
+        let mut buttons = ButtonGestures::default();
 
         loop {
             let now = Instant::now();
@@ -516,7 +523,26 @@ mod example {
                 .saturating_duration_since(now)
                 .min(Duration::from_millis(100));
 
-            if let Ok(event) = touch_events.try_recv() {
+            while let Ok(event) = touch_events.try_recv() {
+                let event = match event {
+                    EV_BUTTON_MINUS_DOWN => buttons.handle(ButtonEvent::MinusDown, Instant::now()),
+                    EV_BUTTON_MINUS_UP => buttons.handle(ButtonEvent::MinusUp, Instant::now()),
+                    EV_BUTTON_PLUS_DOWN => buttons.handle(ButtonEvent::PlusDown, Instant::now()),
+                    EV_BUTTON_PLUS_UP => buttons.handle(ButtonEvent::PlusUp, Instant::now()),
+                    EV_TOUCH_MINUS => Some(ButtonAction::Decrease),
+                    EV_TOUCH_PLUS => Some(ButtonAction::Increase),
+                    EV_TOUCH_MODE => Some(ButtonAction::ToggleMode),
+                    EV_FACTORY_RESET => Some(ButtonAction::FactoryReset),
+                    _ => None,
+                };
+                let event = match event {
+                    Some(ButtonAction::Wake) => EV_BUTTON_WAKE,
+                    Some(ButtonAction::Decrease) => EV_TOUCH_MINUS,
+                    Some(ButtonAction::Increase) => EV_TOUCH_PLUS,
+                    Some(ButtonAction::ToggleMode) => EV_TOUCH_MODE,
+                    Some(ButtonAction::FactoryReset) => EV_FACTORY_RESET,
+                    None => continue,
+                };
                 if process_touch(
                     event,
                     &state,
@@ -532,6 +558,23 @@ mod example {
                 ) {
                     return;
                 }
+            }
+            if buttons.long_hold(Instant::now()) == Some(ButtonAction::FactoryReset)
+                && process_touch(
+                    EV_FACTORY_RESET,
+                    &state,
+                    &mut regulator,
+                    temp,
+                    &updates,
+                    &demand_updates,
+                    &position_updates,
+                    &reset,
+                    &mut display_deadline,
+                    &mut last_step,
+                    &mut valve_error,
+                )
+            {
+                return;
             }
 
             match control_events.recv_timeout(timeout) {
@@ -641,6 +684,19 @@ mod example {
             state.running = running;
             let _ = updates.try_send(OutOfBandMessage::RunningState);
         }
+        drop(state);
+        unsafe {
+            if trv_firmware::display::display_is_on() {
+                trv_firmware::display::display_show_status(
+                    temp.map(|c| (c * 100.0).round() as i32).unwrap_or(-10000),
+                    snapshot.setpoint as i32,
+                    position,
+                    snapshot.battery_mv,
+                    snapshot.mode as u8 as i32,
+                    false,
+                );
+            }
+        }
     }
 
     fn process_touch(
@@ -656,13 +712,14 @@ mod example {
         last_step: &mut Instant,
         valve_error: &mut bool,
     ) -> bool {
-        let was_on = unsafe { trv_firmware::display::display_is_on() };
         let snapshot = *state.lock().unwrap();
         match event {
+            EV_BUTTON_WAKE => {
+                show_current_status(state, temp, *valve_error);
+                *display_deadline = Instant::now() + DISPLAY_TIMEOUT;
+            }
             EV_TOUCH_MINUS | EV_TOUCH_PLUS => {
-                let mut setpoint = snapshot.setpoint;
-                if was_on
-                    && snapshot.mode == SystemModeEnum::Heat
+                if snapshot.mode == SystemModeEnum::Heat
                     && last_step.elapsed() > Duration::from_millis(250)
                 {
                     let next = firmware_base::Regulator::clamp_setpoint(
@@ -670,7 +727,6 @@ mod example {
                         trv_firmware::CONFIG,
                     );
                     state.lock().unwrap().setpoint = next;
-                    setpoint = next;
                     let _ = updates.try_send(OutOfBandMessage::OccupiedHeatingSetpoint(next));
                     update_control_metrics(
                         regulator,
@@ -683,32 +739,14 @@ mod example {
                     );
                     *last_step = Instant::now();
                 }
-                control::show_setpoint(setpoint, snapshot.mode as u8, *valve_error);
+                show_current_status(state, temp, *valve_error);
                 *display_deadline = Instant::now() + DISPLAY_TIMEOUT;
             }
             EV_TOUCH_MODE => {
                 if !unsafe { trv_firmware::valve::valve_is_homed() } {
                     control::show_text(c"Ad");
                     *valve_error = unsafe { trv_firmware::valve::valve_adapt() } != 0;
-                    control::show_setpoint(snapshot.setpoint, snapshot.mode as u8, *valve_error);
-                    update_control_metrics(
-                        regulator,
-                        temp,
-                        state,
-                        updates,
-                        demand_updates,
-                        position_updates,
-                        true,
-                    );
-                } else if was_on {
-                    let mode = if snapshot.mode == SystemModeEnum::Heat {
-                        SystemModeEnum::Off
-                    } else {
-                        SystemModeEnum::Heat
-                    };
-                    state.lock().unwrap().mode = mode;
-                    let _ = updates.try_send(OutOfBandMessage::SystemMode(mode));
-                    control::show_setpoint(snapshot.setpoint, mode as u8, *valve_error);
+                    show_current_status(state, temp, *valve_error);
                     update_control_metrics(
                         regulator,
                         temp,
@@ -719,7 +757,23 @@ mod example {
                         true,
                     );
                 } else {
-                    control::show_setpoint(snapshot.setpoint, snapshot.mode as u8, *valve_error);
+                    let mode = if snapshot.mode == SystemModeEnum::Heat {
+                        SystemModeEnum::Off
+                    } else {
+                        SystemModeEnum::Heat
+                    };
+                    state.lock().unwrap().mode = mode;
+                    let _ = updates.try_send(OutOfBandMessage::SystemMode(mode));
+                    show_current_status(state, temp, *valve_error);
+                    update_control_metrics(
+                        regulator,
+                        temp,
+                        state,
+                        updates,
+                        demand_updates,
+                        position_updates,
+                        true,
+                    );
                 }
                 *display_deadline = Instant::now() + DISPLAY_TIMEOUT;
             }
@@ -733,6 +787,21 @@ mod example {
             _ => {}
         }
         false
+    }
+
+    fn show_current_status(state: &Arc<Mutex<TrvSnapshot>>, temp: Option<f32>, error: bool) {
+        let snapshot = *state.lock().unwrap();
+        unsafe {
+            trv_firmware::display::display_on();
+            trv_firmware::display::display_show_status(
+                temp.map(|c| (c * 100.0).round() as i32).unwrap_or(-10000),
+                snapshot.setpoint as i32,
+                trv_firmware::valve::valve_get_position(),
+                snapshot.battery_mv,
+                snapshot.mode as u8 as i32,
+                error,
+            );
+        }
     }
 
     fn read_temperature() -> Option<f32> {
