@@ -2,6 +2,7 @@
 #include "board.h"
 #include "drivers.h"
 #include "button_gpio.h"
+#include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_pm.h"
@@ -76,4 +77,10 @@ int32_t trv_board_init(void)
     }
     display_init();
     return init_buttons();
+}
+
+// Recheck the physical chord at the instant a destructive reset is requested.
+bool trv_buttons_both_pressed(void)
+{
+    return gpio_get_level(PIN_BUTTON_MINUS) == 0 && gpio_get_level(PIN_BUTTON_PLUS) == 0;
 }

@@ -51,6 +51,7 @@ fn main() -> Result<(), anyhow::Error> {
 #[cfg(any(esp32c6, esp32h2, esp32s31))]
 mod example {
     use core::pin::pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -125,9 +126,11 @@ mod example {
     use std::sync::OnceLock;
 
     static TOUCH_EVENTS: OnceLock<Mutex<Option<SyncSender<i32>>>> = OnceLock::new();
+    static BUTTON_EVENT_OVERFLOW: AtomicBool = AtomicBool::new(false);
     extern "C" {
         fn trv_board_init() -> i32;
         fn battery_read_mv() -> i32;
+        fn trv_buttons_both_pressed() -> bool;
     }
 
     #[no_mangle]
@@ -141,7 +144,10 @@ mod example {
         if let Ok(sender) = sender.lock() {
             if let Some(sender) = sender.as_ref() {
                 match sender.try_send(event) {
-                    Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
+                    Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+                    Err(TrySendError::Full(_)) => {
+                        BUTTON_EVENT_OVERFLOW.store(true, Ordering::Release);
+                    }
                 }
             }
         }
@@ -523,6 +529,10 @@ mod example {
                 .saturating_duration_since(now)
                 .min(Duration::from_millis(100));
 
+            if BUTTON_EVENT_OVERFLOW.swap(false, Ordering::AcqRel) {
+                while touch_events.try_recv().is_ok() {}
+                buttons.cancel();
+            }
             while let Ok(event) = touch_events.try_recv() {
                 let event = match event {
                     EV_BUTTON_MINUS_DOWN => buttons.handle(ButtonEvent::MinusDown, Instant::now()),
@@ -559,7 +569,15 @@ mod example {
                     return;
                 }
             }
-            if buttons.long_hold(Instant::now()) == Some(ButtonAction::FactoryReset)
+            let reset_check_at = Instant::now();
+            let reset_chord = buttons.reset_due(reset_check_at);
+            let reset_chord_held = reset_chord
+                && buttons.long_hold(reset_check_at, unsafe { trv_buttons_both_pressed() })
+                    == Some(ButtonAction::FactoryReset);
+            if reset_chord && !reset_chord_held {
+                buttons.cancel();
+            }
+            if reset_chord_held
                 && process_touch(
                     EV_FACTORY_RESET,
                     &state,
@@ -781,8 +799,12 @@ mod example {
                 control::show_text(c"rS");
                 let _ = unsafe { trv_firmware::valve::valve_retract() };
                 std::thread::sleep(Duration::from_secs(1));
-                let _ = reset.try_send(());
-                return true;
+                if unsafe { trv_buttons_both_pressed() } {
+                    let _ = reset.try_send(());
+                    return true;
+                }
+                show_current_status(state, temp, *valve_error);
+                *display_deadline = Instant::now() + DISPLAY_TIMEOUT;
             }
             _ => {}
         }
