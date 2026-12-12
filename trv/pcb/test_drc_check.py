@@ -66,7 +66,12 @@ class FakeBoard:
         self.settings = type(
             "Settings",
             (),
-            {"m_HoleClearance": 0.2, "m_NetSettings": type("NetSettings", (), {"m_DefaultNetClass": self.classes["Default"]})()},
+            {
+                "m_HoleClearance": 0.2,
+                "m_ViasMinSize": 0.45,
+                "m_MinThroughDrill": 0.3,
+                "m_NetSettings": type("NetSettings", (), {"m_DefaultNetClass": self.classes["Default"]})(),
+            },
         )()
         self.tracks = [
             FakeTrack("USB_DP_MCU", 0.11),

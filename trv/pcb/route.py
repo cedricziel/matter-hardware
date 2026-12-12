@@ -19,8 +19,8 @@ def set_usb_netclass(target):
         usb_nc.SetName("USB")
         usb_nc.SetClearance(pcbnew.FromMM(0.1))
         usb_nc.SetTrackWidth(pcbnew.FromMM(0.1))
-        usb_nc.SetViaDiameter(pcbnew.FromMM(0.4))
-        usb_nc.SetViaDrill(pcbnew.FromMM(0.2))
+        usb_nc.SetViaDiameter(pcbnew.FromMM(0.5))
+        usb_nc.SetViaDrill(pcbnew.FromMM(0.3))
         target.GetDesignSettings().m_NetSettings.m_NetClasses["USB"] = usb_nc
     for name in ("USB_VBUS", "USB_CC1", "USB_CC2", "USB_DP_CONN", "USB_DM_CONN",
                  "USB_DP_MCU", "USB_DM_MCU"):

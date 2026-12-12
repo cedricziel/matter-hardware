@@ -93,6 +93,8 @@ def update_notes(path, configured, measured, dimensions):
 |---|---:|---:|
 | Copper-to-copper clearance | {configured["default_clearance"]:.2f} mm default, {configured["usb_clearance"]:.2f} mm for USB nets | {clearance_measurement} |
 | Copper-to-drilled-hole clearance | {configured["hole_clearance"]:.2f} mm | {hole_measurement} |
+| Minimum via copper diameter | {configured["minimum_via_diameter"]:.2f} mm | DRC rule |
+| Minimum plated through-hole drill | {configured["minimum_through_drill"]:.2f} mm | DRC rule |
 | USB track width | {configured["usb_track_width"]:.2f} mm minimum | {track_width} |
 | USB via | {configured["usb_via_diameter"]:.2f} mm diameter, {configured["usb_via_drill"]:.2f} mm drill | {via} |
 
@@ -125,6 +127,8 @@ def configured_limits(board, pcbnew):
         "default_clearance": pcbnew.ToMM(default.GetClearance()),
         "usb_clearance": pcbnew.ToMM(usb.GetClearance()),
         "hole_clearance": pcbnew.ToMM(settings.m_HoleClearance),
+        "minimum_via_diameter": pcbnew.ToMM(settings.m_ViasMinSize),
+        "minimum_through_drill": pcbnew.ToMM(settings.m_MinThroughDrill),
         "usb_track_width": pcbnew.ToMM(usb.GetTrackWidth()),
         "usb_via_diameter": pcbnew.ToMM(usb.GetViaDiameter()),
         "usb_via_drill": pcbnew.ToMM(usb.GetViaDrill()),
