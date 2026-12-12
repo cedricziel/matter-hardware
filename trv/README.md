@@ -4,10 +4,13 @@ Battery powered radiator valve actuator for M30 x 1.5 valves: 3D printed body, r
 56 mm PCB, Matter-over-Thread thermostat firmware (heating only, sleepy end device).
 Size: 62 mm diameter, 98 mm from the valve seat.
 
-**Status: no hardware has been built, printed, flashed, or tested.** The PCB passes
-KiCad DRC with no electrical errors or unconnected nets, and the STLs render as closed
-solids. The Rust workspace tests pass. CI builds the ESP32-C6 firmware image and checks
-that it fits the OTA partitions. Check the list at the end before ordering parts.
+**Prototype v0.2.** Use the two-button firmware, OLED board, bezel and shell together.
+The original nut, chassis, adapter and plunger still fit the CAD model. The assembled
+device has not been tested on hardware. Check the items at the end before ordering.
+
+The [parts list](BOM.md) includes the off-board parts that a PCB assembly service
+will leave for you to wire. Use the [assembly exporter](pcb/ASSEMBLY.md) with this
+revision's Gerbers. The earlier touch-board quote and placement files are incompatible.
 
 ![PCB](docs/pcb.png)
 ![Printed parts](docs/printed-parts.png)
@@ -37,14 +40,15 @@ that it fits the OTA partitions. Check the list at the end before ordering parts
   works in the last 3 mm before closed.
 - **Valve mount:** printed union nut on a separate flanged adapter that is held in the
   chassis by three radial M3 screws. Other valve types only need a new adapter and nut.
-- **Power:** 3 x AA in series around the motor, P-FET reverse protection, HT7833 LDO. The
-  display and the encoder are only powered while in use.
-- **UI:** 8x8 LED matrix behind the thin shell front, three touch keys (copper tape behind
-  the front, one TTP223 each). The ESP32-C6 has no touch peripheral, hence the TTP223s.
-- **Matter:** Thermostat device type (heating feature) plus a Power Source endpoint.
-  Exposed: local temperature, heating setpoint, system mode Off/Heat, PI heating demand
-  (valve opening), running state, local temperature calibration, battery voltage, percent,
-  charge level.
+- **Power:** three alkaline AA cells in series, reverse polarity protection and an
+  HT7833 regulator. The encoder receives power during motion. The OLED stays on
+  the 3.3 V rail and receives a display-off command when idle.
+- **Controls:** two normally open switches in the bezel. The 128 × 32 SSD1306 OLED
+  (0x3C) and SHT31 (0x44) share a 3.3 V I²C bus.
+- **Matter:** heating thermostat with Off and Heat modes, local temperature and
+  calibration, heating setpoint, PI demand and running state. The device also
+  reports valve position and battery status. Heating demand and measured valve
+  position can differ during a move.
 
 ## Pin map
 
@@ -52,9 +56,9 @@ that it fits the OTA partitions. Check the list at the end before ordering parts
 |---|---|---|---|
 | 0, 1 | encoder A, B | 10, 11 | L9110S IA, IB |
 | 2 | VBAT / 2 (ADC) | 16, 17 | UART TX, RX (J2) |
-| 3 | motor current (ADC) | 18, 19, 20 | MAX7219 CLK, DIN, CS |
-| 4, 5, 6 | touch minus, plus, mode | 21 | display rail enable |
-| 7 | encoder supply | 22, 23 | SDA, SCL (SHT31) |
+| 3 | motor current (ADC) | | |
+| 4, 5 | minus, plus (active low) | 22, 23 | SDA, SCL (OLED and SHT31) |
+| 7 | encoder supply | 12, 13 | USB D−, D+ |
 | 8, 9 | strap pull-ups, 9 = BOOT on J2 | | |
 
 ## Connectors (wire pads, 2.54 mm; names are printed on the back)
@@ -64,15 +68,24 @@ that it fits the OTA partitions. Check the list at the end before ordering parts
 | J1, J6 | BAT+, BAT- |
 | J2 PROG | GND, 3V3, TX, RX, EN, IO9 |
 | J3 SHT31 | GND, 3V3, SDA, SCL |
-| J4 DISPLAY | VCC, DIN, CS, CLK, GND (not the module's own pin order) |
+| J4 OLED | GND, 3V3, SCL, SDA |
 | J5 MOTOR | GND, EV (encoder supply), A, B, M+, M- |
-| TP1, TP2, TP3 | touch minus, plus, mode electrodes |
+| J7 USB-C | data only, no battery charging or board power |
+| J8 BUTTONS | minus input, common GND, plus input |
+
+**J3 and J4 reverse the last two pins.** Match signal names on each breakout.
+Check that the I²C pull-ups go to 3.3 V. Leave R6 and R7 empty when the modules
+provide adequate pull-ups. Otherwise fit one 4.7 kΩ resistor per line. Keep the
+display harness short and away from the motor wires.
 
 ## Build
 
 1. **Print** the six parts as listed in `BOM.md`. Check the nut on a real valve first; if
    it is tight, raise `thread_clear` in `trv.scad` and re-render (`mechanical/render.sh`).
-   Measure your display module and contact plates and set `disp_w`, `disp_t`, `contact_w`.
+   Measure your display module and contact plates. Adjust `oled_w`, `oled_h`,
+   `oled_t` and `contact_w` in the OpenSCAD model before rendering. If your
+   chassis and nut are already printed, keep them. Replace just the shell and
+   bezel when upgrading from the previous front panel.
 2. **Solder the PCB.** All parts are on one side; that side faces the batteries. The pad
    under the ESP32 module is optional, pins 1 and 28 carry ground.
 3. **Motor:** cut the M4 shaft to 21 mm from the gearbox face. Push the motor into the
@@ -87,10 +100,17 @@ that it fits the OTA partitions. Check the list at the end before ordering parts
    at the front, bay 2 plus at the rear, bay 3 plus at the front. Link bay 1 minus to bay 2
    plus at the rear, bay 2 minus to bay 3 plus at the front, and bring bay 3 minus forward
    through a wire channel. BAT+ is bay 1 plus.
-7. **Front:** stick three copper tape pads into the shallow seats on the bezel (left
-   minus, right plus, top mode), fold each tail through its slot and solder a wire to it.
-   Put the SHT31 into its pocket, the display into the frame with foam behind it, wire
-   everything to the PCB, then screw bezel and PCB to the chassis with the two M3 x 25.
+7. **Front.** Remove tall headers and solder flexible wires directly to the OLED
+   and SHT31. Seat the OLED from the rear of the bezel with the glass facing
+   the window. Secure the board edges with electronics-safe tape, leaving the
+   active area and sensor vents clear. Insert each switch from the front,
+   feeding its four legs through the bezel before soldering. Test with a meter
+   and use two legs that connect only when pressed. Join one leg of each
+   switch to J8 pin 2. Connect the other legs to
+   pin 1 (left, minus) and pin 3 (right, plus) as seen from the front. Fit the
+   SHT31 in its vented pocket. Route the wires clear of the screw posts and
+   shell slots. Secure the bezel and board with the two M3 × 25 screws.
+
 8. **Shell:** align the three slots with the chassis lugs and choose the entry
    position that places the USB-C opening over the PCB connector after locking.
    Push the shell on, then turn it 25 degrees counter-clockwise (seen from the
@@ -128,29 +148,41 @@ The app uses rs-matter's test passcode `20202021`, discriminator `3840`, and tes
 device attestation credentials. Use these credentials for development only. Replace
 them with production credentials before distributing a device.
 
-**First start:** the display shows `PA` (not paired), the plunger retracts, then `In`.
-Screw the unit onto the valve and tap MODE: it runs the adaptation (`Ad`). `E2` means the
-valve pin was not found. Pair it over BLE with your Matter controller; it then joins the
-Thread network.
+**First start.** Wait for retraction, then mount the unit on the valve. Press
+and release both buttons together to start adaptation. Pair over BLE using a
+Matter controller with access to a Thread border router.
 
-**Keys:** the first touch only wakes the display. Plus and minus change the setpoint in
-0.5 K steps, MODE toggles Heat and Off (`--`), holding MODE for 8 s retracts the plunger
-and does a factory reset (`rS`). The bottom row of the display is the valve opening.
+**Display.** T is the calibrated room temperature and S is the target, both in
+°C. V is the valve position in percent and B is the battery voltage. A dash
+indicates an unavailable reading. The screen sleeps after six seconds of
+inactivity following a button action.
 
-**Tunables:** edit `firmware/components/trv_board/board.h` for motor and board settings, including the encoder, gear ratio, stall current, stroke, and display rotation. Edit the constants at the top of `firmware/rust/app/src/lib.rs` for PI gains, setpoint limits, battery thresholds, frost protection, and sample periods.
+**Buttons.** Pressing either button wakes the display. In Heat mode, releasing
+minus or plus adjusts the setpoint by 0.5 °C. With the valve adapted,
+press and release both together to toggle Heat and Off. For a factory reset, hold
+both for eight seconds until retraction starts. Keep holding through retraction
+and the one-second pause that follows. The reset clears pairing.
+Use this only when you intend to recommission the device.
 
-Run the host tests with `cargo test --workspace --locked`. They cover the shared control policy, motor protections, display rendering, and SHT31 decoding.
+**Tunables.** Set encoder, gear ratio, stall current and stroke in
+`firmware/components/trv_board/board.h`. PI gains, limits, battery thresholds,
+frost protection and sample periods live in `firmware/rust/app/src/lib.rs`.
+
+Run the host tests with `cargo test --workspace --locked`. They cover the shared control policy, motor protections, button gestures, display rendering, and SHT31 decoding.
 
 ## Check these before spending money
 
-1. **MAX7219 on the battery rail.** The chip is specified for 4.0 V and above and for
-   3.5 V logic-high. Here it gets 3.3 to 4.8 V and 3.3 V logic. This usually works but is
-   outside the datasheet. Try it on your test jig at 3.5 V first. If it misbehaves, the
-   clean fix is a different driver (for example IS31FL3731, good down to 2.7 V).
-2. **Pinouts from memory:** HT7833 (1 GND, 2 VIN, 3 VOUT), L9110S (1 OA, 2 and 3 VCC,
-   4 OB, 5 and 8 GND, 6 IA, 7 IB), TTP223-BA6 (1 Q, 2 VSS, 3 I, 5 VDD) and AO3401A/2N7002
-   (1 G, 2 S, 3 D). Compare with the datasheets of the exact parts you buy. The ESP32
-   module footprint and pinout come from Espressif's own KiCad library.
+1. **Supply under load.** C3 is a 22 µF ceramic capacitor on 3V3. It replaces
+   220 µF of nominal bulk capacitance. Check the voltage at U1 during radio
+   traffic, display wake and motor startup with fresh and partly used batteries.
+   Check for brownouts and excessive regulator temperature. Ceramic capacitance
+   falls with DC bias. The 500 mA regulator rating alone does not establish
+   that the rail is stable under simultaneous loads.
+2. **Front panel.** Check polarity and continuity before powering up. Verify that
+   both devices acknowledge their I²C addresses and the temperature reading
+   remains valid with the OLED asleep. With the shell locked, confirm both
+   switches release freely. Measure standby current with the actual modules.
+
 3. **Antenna:** the module antenna sits at the top edge of the PCB, with printed plastic
    behind it and AA cells a few millimetres away on either side. Range will be reduced compared to a
    dev kit. If it is not enough, the ESP32-C6-WROOM-1U with a small external antenna fits
