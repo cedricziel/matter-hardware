@@ -1,6 +1,6 @@
 # rs-matter-espidf trv_battery_thread SIT profile, with board-specific settings below.
 CONFIG_IDF_TARGET="esp32c6"
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 
 # The image is constrained by the OTA partition, so optimize C/C++ components for size.
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y

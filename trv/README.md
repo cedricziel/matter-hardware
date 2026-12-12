@@ -124,11 +124,22 @@ display harness short and away from the motor wires.
 
 ## Firmware
 
+This revision uses the **ESP32-C6-WROOM-1-N8** (8 MB, JLCPCB C5366877).
+Check U1 on the assembly order. The earlier N4 has the same footprint but only
+4 MB of flash. For an N4 board use the [matching N4 revision](https://github.com/cedricziel/matter-hardware/tree/d50a220/trv)
+including its partition table and bootloader.
+
+The N8 stores the partition table at `0xC000`. The two 3.875 MiB application
+slots start at `0x20000` and `0x400000`. Factory data starts at `0x7E0000`.
+Use USB-C for initial flashing and updates. The slots reserve space for future
+wireless updates. The firmware does not yet implement a Matter OTA requestor.
+
 Needs ESP-IDF v5.5.5, nightly Rust `nightly-2026-09-10` with `rust-src`, and
 `ldproxy`. The Rust application uses rs-matter for Matter and ESP-IDF through
 `esp-idf-sys`, with `rs-matter-espidf` pinned in the app manifest. The board and
 sensor drivers use the ESP-IDF C APIs. Run these commands from `trv/` after you
-install ESP-IDF and set `IDF_PATH`.
+install ESP-IDF and set `IDF_PATH`. The flash runner needs Python 3 and uses
+the bootloader and partition table generated alongside the firmware ELF.
 
 ```sh
 source "$IDF_PATH/export.sh"
