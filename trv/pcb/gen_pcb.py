@@ -19,7 +19,7 @@ from collections import defaultdict
 import pcbnew
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KLIB = "/usr/share/kicad/footprints"
+KLIB = os.environ.get("KICAD_FOOTPRINTS", "/usr/share/kicad/footprints")
 ESP_LIB = os.path.join(HERE, "lib", "Espressif.pretty")
 
 CX, CY = 100.0, 100.0          # board centre on the sheet
@@ -164,8 +164,8 @@ def build(edge_r=BOARD_R, pour=True):
     nc.SetViaDiameter(mm(0.7))
     nc.SetViaDrill(mm(0.35))
     ds.m_TrackMinWidth = mm(0.1)
-    ds.m_ViasMinSize = mm(0.4)
-    ds.m_MinThroughDrill = mm(0.2)
+    ds.m_ViasMinSize = mm(0.45)
+    ds.m_MinThroughDrill = mm(0.3)
     ds.m_HoleClearance = mm(0.2)
     ds.m_CopperEdgeClearance = mm(0.4)
 
@@ -173,8 +173,8 @@ def build(edge_r=BOARD_R, pour=True):
     usb_nc.SetName("USB")
     usb_nc.SetClearance(mm(0.1))
     usb_nc.SetTrackWidth(mm(0.1))
-    usb_nc.SetViaDiameter(mm(0.4))
-    usb_nc.SetViaDrill(mm(0.2))
+    usb_nc.SetViaDiameter(mm(0.5))
+    usb_nc.SetViaDrill(mm(0.3))
     ds.m_NetSettings.m_NetClasses["USB"] = usb_nc
 
     nets = {}
@@ -348,8 +348,8 @@ def add_usb_fanouts(board):
             board.Add(track)
         via = pcbnew.PCB_VIA(board)
         via.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(via_x), pcbnew.FromMM(via_y)))
-        via.SetWidth(pcbnew.FromMM(0.4))
-        via.SetDrill(pcbnew.FromMM(0.2))
+        via.SetWidth(pcbnew.FromMM(0.5))
+        via.SetDrill(pcbnew.FromMM(0.3))
         via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
         via.SetNetCode(net)
         board.Add(via)

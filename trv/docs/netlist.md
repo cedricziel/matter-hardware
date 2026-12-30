@@ -51,8 +51,10 @@ There is no .kicad_sch; this table and gen_pcb.py are the schematic.
 |---|---:|---:|
 | Copper-to-copper clearance | 0.20 mm default, 0.10 mm for USB nets | 0.1019 mm |
 | Copper-to-drilled-hole clearance | 0.20 mm | 0.2005 mm |
+| Minimum via copper diameter | 0.45 mm | DRC rule |
+| Minimum plated through-hole drill | 0.30 mm | DRC rule |
 | USB track width | 0.10 mm minimum | 0.10 mm |
-| USB via | 0.40 mm diameter, 0.20 mm drill | 0.40 mm diameter, 0.20 mm drill |
+| USB via | 0.50 mm diameter, 0.30 mm drill | 0.50 mm diameter, 0.30 mm drill |
 
 The clearance results come from a routed-board sweep at the stated thresholds. A numeric
 minimum is shown only when the sweep reported an actual clearance violation. Track and
