@@ -5,6 +5,7 @@ DIY Matter devices: printed parts, PCBs, and firmware.
 | Device | What | Status |
 |---|---|---|
 | [trv](trv/) | Battery powered radiator valve actuator (ESP32-C6, Matter over Thread, M30 x 1.5) | hardware not built or tested yet |
+| [hoermann](hoermann/) | Hörmann HCP2 garage door adapter (ESP32-C6, Matter over Thread) | concept only, unbuilt and untested |
 
 ## Firmware architecture
 
